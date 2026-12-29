@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .events import NewEvent
 from .memory import MemoryProjection
 from .planning import Goal, PlannerProjection, resident_location, witnessed_destination
-from .social import SocialProjection
+from .social import SocialProjection, tie_score
 from .world import EntityProjection, WorldProjection
 
 
@@ -89,6 +89,7 @@ class MotivationEngine:
             if any(goal.parameters.get("source_motivation") for goal in planning.active_goals(owner_id)):
                 continue
 
+            lives = world.flags.get("character_lives") is True
             candidates = self._candidates(
                 owner_id,
                 actor,
@@ -101,8 +102,15 @@ class MotivationEngine:
                 locations,
                 memory,
                 planning,
+                lives=lives,
             )
-            if world.flags.get("social_dilemmas") is True and memory:
+            if lives:
+                # Consider the next viable goal when the leading action is on cooldown.
+                candidates = [
+                    self._weigh_aspiration(actor, choice) for choice in candidates
+                    if not self._recently_pursued(planning, owner_id, choice.motivation, tick)
+                ]
+            if (lives or world.flags.get("social_dilemmas") is True) and memory:
                 candidates = [
                     choice for choice in candidates
                     if choice.goal_type != "confront_rival" or not self._already_answered(
@@ -183,11 +191,17 @@ class MotivationEngine:
         locations: set[str],
         memory: MemoryProjection | None,
         planning: PlannerProjection,
+        *,
+        lives: bool = False,
     ) -> list[MotivationCandidate]:
         components = actor.components
         relationships = components.get("relationships", {})
         if not isinstance(relationships, dict):
             relationships = {}
+        aspiration = components.get("aspiration", {}) if lives else {}
+        aim = aspiration.get("kind") if aspiration.get("status") == "active" else None
+        if lives:
+            relationships = {key: tie_score(actor, key, social) for key in actors if key != owner_id}
         needs = components.get("needs", {})
         hunger = int(needs.get("hunger", 0)) if isinstance(needs, dict) else 0
         inventory = components.get("inventory", {})
@@ -244,8 +258,11 @@ class MotivationEngine:
                     )
                     break
 
-        if hunger >= 45 and food <= 1:
-            target = self._best_resource_target(owner_id, actors, "food", minimum=3)
+        if hunger >= (30 if aim == "security" else 45) and food <= 1:
+            target = self._best_resource_target(
+                owner_id, actors, "food", minimum=3,
+                ties=relationships if lives else None,
+            )
             if target is not None:
                 relation = int(relationships.get(target, 0))
                 priority = self._clamp(
@@ -264,8 +281,12 @@ class MotivationEngine:
                     )
                 )
 
-        if personality["generosity"] >= 55 and food >= 3:
-            target = self._hungriest_other(owner_id, actors, minimum_hunger=50)
+        care = personality["generosity"] + (20 if aim == "care" else 0)
+        if care >= 55 and food >= 3:
+            if lives:
+                target = self._care_target(owner_id, actors, relationships, memory)
+            else:
+                target = self._hungriest_other(owner_id, actors, minimum_hunger=50)
             if target is not None:
                 target_hunger = int(actors[target].components.get("needs", {}).get("hunger", 0))
                 priority = self._clamp(
@@ -284,8 +305,17 @@ class MotivationEngine:
                     )
                 )
 
-        if drives["belonging"] >= 40 and personality["sociability"] >= 35:
-            target = self._relationship_target(owner_id, actors, relationships, prefer_negative=False)
+        if aim == "belonging" or (drives["belonging"] >= 40 and personality["sociability"] >= 35):
+            if lives:
+                # A familiar face is appealing. Once close, someone else may need attention.
+                def interest(key):
+                    bond = social.bond(owner_id, key) if social else None
+                    established = bond and bond.trust >= 6 and bond.affinity >= 6 and bond.grievance < 8
+                    return (bool(established) and aim == "belonging", -relationships[key], key)
+
+                target = min((k for k, v in relationships.items() if v >= -5), key=interest, default=None)
+            else:
+                target = self._relationship_target(owner_id, actors, relationships, prefer_negative=False)
             if target is not None:
                 relation = int(relationships.get(target, 0))
                 priority = self._clamp(
@@ -327,8 +357,9 @@ class MotivationEngine:
                     )
                 )
 
-        if drives["curiosity"] >= 58 and personality["risk_tolerance"] >= 38:
-            destination = self._exploration_target(actor, locations, profile_key)
+        if aim == "discovery" or (drives["curiosity"] >= 58 and personality["risk_tolerance"] >= 38):
+            unseen = locations - set(aspiration.get("visited", []))
+            destination = self._exploration_target(actor, unseen or locations, profile_key)
             if destination is not None:
                 priority = self._clamp(
                     24 + drives["curiosity"] // 3 + personality["risk_tolerance"] // 6,
@@ -346,6 +377,48 @@ class MotivationEngine:
                     )
                 )
         return candidates
+
+    @staticmethod
+    def _care_target(owner, actors, ties, memory):
+        # A confidence is context, never proof that a person is still in distress.
+        entrusted = set()
+        for record in memory.memories(owner, "episodic") if memory else ():
+            if record.confidence <= 0 or record.content.get("fact_type") != "confidence.shared":
+                continue
+            fact = record.content["data"]["payload"]
+            if fact["target_id"] == owner and fact["kind"] in {"hardship", "default", "debt"}:
+                entrusted.add(fact["owner_id"])
+        choices = []
+        for key, relation in ties.items():
+            components = actors[key].components
+            hunger = int(components.get("needs", {}).get("hunger", 0))
+            food = int(components.get("inventory", {}).get("food", 0))
+            if food > 1 or (hunger < 50 and (key not in entrusted or food > 0)):
+                continue
+            score = hunger + max(-15, min(15, relation // 4)) + (10 if key in entrusted else 0)
+            choices.append((-score, key))
+        return min(choices)[1] if choices else None
+
+    @staticmethod
+    def _weigh_aspiration(actor: EntityProjection, choice: MotivationCandidate) -> MotivationCandidate:
+        aim = actor.components.get("aspiration", {})
+        if aim.get("status") != "active":
+            return choice
+        # Only options already possible here and now are eligible.
+        priorities = {
+            "care": {"care": 22, "status": -5},
+            "security": {"care": -24, "security": 12},
+            "belonging": {"belonging": 18, "status": -10},
+            "discovery": {"curiosity": 24},
+            "standing": {"reciprocity": 20, "status": 6},
+        }
+        delta = priorities[aim["kind"]].get(choice.motivation, 0)
+        if not delta:
+            return choice
+        return replace(
+            choice, priority=min(76, max(1, choice.priority + delta)),
+            parameters={**choice.parameters, "life_goal": aim["kind"], "life_weight": delta},
+        )
 
     @staticmethod
     def _already_answered(memory: MemoryProjection, owner: str, other: str, tick: int) -> bool:
@@ -440,6 +513,7 @@ class MotivationEngine:
         resource: str,
         *,
         minimum: int,
+        ties: dict[str, int] | None = None,
     ) -> str | None:
         ranked: list[tuple[int, str]] = []
         for actor_id, actor in actors.items():
@@ -448,7 +522,8 @@ class MotivationEngine:
             inventory = actor.components.get("inventory", {})
             amount = int(inventory.get(resource, 0)) if isinstance(inventory, dict) else 0
             if amount >= minimum:
-                ranked.append((-amount, actor_id))
+                score = amount if ties is None else min(amount, 6) * 3 + ties[actor_id]
+                ranked.append((-score, actor_id))
         ranked.sort()
         return ranked[0][1] if ranked else None
 

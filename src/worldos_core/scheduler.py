@@ -4,7 +4,9 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
+from .confidences import derive_confidences
 from .events import Event, NewEvent
+from .life_goals import derive_aspirations
 from .knowledge import KnowledgeProjection, replay_knowledge
 from .memory import MemoryEngine, MemoryProjection, replay_memory
 from .modules import ModuleContext, WorldModule, WorldModuleRegistry
@@ -20,7 +22,7 @@ from .projection_runtime import (
     apply_social_in_place,
     apply_world_in_place,
 )
-from .social import SocialProjection, SocialStructureEngine, replay_social
+from .social import SocialProjection, SocialStructureEngine, derive_bond_events, replay_social
 from .store import InMemoryEventStore
 from .world import WorldProjection, replay_world
 
@@ -110,11 +112,19 @@ class DeterministicTickEngine:
             phase_counts,
         )
 
+        lives = cache.world.flags.get("character_lives") is True
+        if lives:
+            self._append(
+                cache, timeline_id,
+                derive_aspirations(cache.world, cache.social, [], tick=tick, initial=True, history=cache.history),
+                committed, phase_counts,
+            )
         pre_context = ModuleContext(
             timeline_id=timeline_id,
             tick=tick,
             world=cache.world,
             history=tuple(cache.history),
+            social=cache.social if lives else None,
         )
         perception_state = cache.world.model_copy(deep=True)
         self._append(
@@ -266,6 +276,7 @@ class DeterministicTickEngine:
             tick=tick,
             world=cache.world,
             history=tuple(cache.history),
+            social=cache.social if lives else None,
         )
         self._append(
             cache,
@@ -274,6 +285,24 @@ class DeterministicTickEngine:
             committed,
             phase_counts,
         )
+        if lives:
+            # Each pass reads committed evidence from the same buffered tick.
+            # No private state lives on the scheduler across restarts or branches.
+            self._append(
+                cache, timeline_id,
+                derive_confidences(cache.world, cache.social, cache.memory, committed, tick=tick),
+                committed, phase_counts,
+            )
+            self._append(
+                cache, timeline_id,
+                derive_bond_events(cache.world, cache.social, committed, tick=tick),
+                committed, phase_counts,
+            )
+            self._append(
+                cache, timeline_id,
+                derive_aspirations(cache.world, cache.social, committed, tick=tick),
+                committed, phase_counts,
+            )
         action_events.extend(
             event for event in committed if event.tick == tick and event.phase == "module"
         )

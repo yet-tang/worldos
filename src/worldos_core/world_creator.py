@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from .events import NewEvent
+from .life_goals import LifeGoal
 from .motivation import MotivationEngine
 from .sqlite_store import SQLiteEventStore
 
@@ -36,6 +37,14 @@ class JobConfig(BaseModel):
     rate: int = Field(strict=True, gt=0)
 
 
+class PersonalSecret(BaseModel):
+    """Fictional background known to its owner, never an instruction or future beat."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    sensitivity: int = Field(default=60, strict=True, ge=1, le=100)
+
+
 class CastMember(BaseModel):
     """Named overrides in actor order. Role is solely for narrative selection."""
 
@@ -50,6 +59,8 @@ class CastMember(BaseModel):
     personality: dict[Personality, Score] = Field(default_factory=dict)
     drives: dict[Drive, Score] = Field(default_factory=dict)
     job: JobConfig | None = None
+    life_goal: LifeGoal | None = None
+    secrets: list[PersonalSecret] = Field(default_factory=list, max_length=8)
     relationships: dict[str, Annotated[int, Field(strict=True, ge=-100, le=100)]] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
@@ -58,6 +69,10 @@ class CastMember(BaseModel):
         data = handler(self)
         if "job" not in self.model_fields_set:
             data.pop("job", None)
+        if self.life_goal is None:
+            data.pop("life_goal", None)
+        if not self.secrets:
+            data.pop("secrets", None)
         return data
 
 
@@ -76,6 +91,7 @@ class WorldConfig(BaseModel):
     conflicts: list[ConflictType] = Field(default_factory=list)
     seed: str = Field(default="worldos", min_length=1, max_length=120)
     social_dilemmas: StrictBool = False
+    character_lives: StrictBool = False
     cast: list[CastMember] = Field(default_factory=list, max_length=200)
 
     @field_validator("name", "seed")
@@ -100,6 +116,10 @@ class WorldConfig(BaseModel):
             raise ValueError("cast names must be unique")
         places = self.location_names()
         for member in self.cast:
+            if (member.life_goal or member.secrets) and not self.character_lives:
+                raise ValueError("life_goal and secrets require character_lives")
+            if len({secret.text for secret in member.secrets}) != len(member.secrets):
+                raise ValueError("each personal secret must be distinct")
             if member.location is not None and member.location not in places:
                 raise ValueError(f"unknown starting location for {member.name}: {member.location}")
             for target in member.relationships:
@@ -120,6 +140,8 @@ class WorldConfig(BaseModel):
             data.pop("cast")
         if not self.social_dilemmas:
             data.pop("social_dilemmas")
+        if not self.character_lives:
+            data.pop("character_lives")
         return data
 
 
@@ -225,6 +247,10 @@ def _apply_cast(config: WorldConfig, actor_ids: list[str], components: dict[str,
             used_names.add(identity["name"])
             continue
         identity["name"] = member.name
+        if member.life_goal:
+            actor["initial_life_goal"] = member.life_goal
+        if member.secrets:
+            actor["secrets"] = [secret.model_dump(mode="json") for secret in member.secrets]
         if member.location is not None:
             actor["position"]["location_id"] = member.location
         if member.hunger is not None:
@@ -256,6 +282,7 @@ def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None
         "resource_abundance": config.resource_abundance, "social_stability": config.social_stability,
         "initial_conflicts": list(config.conflicts), "locations": location_names,
         **({"social_dilemmas": True} if config.social_dilemmas else {}),
+        **({"character_lives": True} if config.character_lives else {}),
     }})]
 
     for location_id in location_names:
@@ -295,7 +322,7 @@ def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None
             relationships[other] = max(-50, min(50, center // 2 + rng.randint(-10, 10)))
         components_by_actor[actor_id]["relationships"] = relationships
 
-    if config.cast:
+    if config.cast or config.character_lives:
         _apply_cast(config, actor_ids, components_by_actor)
 
     if "resource_scarcity" in config.conflicts and len(actor_ids) >= 2:

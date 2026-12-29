@@ -11,6 +11,48 @@ from worldos_core.runner import WorldRunner
 from worldos_core.world import replay_world
 from worldos_core.world_creator import WorldCatalog, WorldConfig
 
+GOALS = {
+    "security": "存下自己的口粮",
+    "belonging": "结交信得过的朋友",
+    "care": "分粮帮助别人",
+    "discovery": "走遍当地",
+    "standing": "靠履约还债立足",
+}
+
+
+def personal(event: NarrativeEvent, names: dict[str, str]) -> str:
+    """Called only on events already visible to the selected resident."""
+    kind, p = event.event_type, event.payload
+    actor = names.get(event.actor_id)
+    if kind == "entity.moved" and actor:
+        return f"{actor}去了{p['to_location_id']}。"
+    if kind == "social.interacted":
+        return f"{actor}和{names[p['target_id']]}聊了聊。"
+    if kind == "confidence.formed":
+        return f"{actor}心里的事 · {p['text']}"
+    if kind == "confidence.shared":
+        return f"{actor}私下告诉{names[p['target_id']]} · {p['text']}"
+    if kind == "bond.changed":
+        changes = "，".join(
+            f"{label}{p[key]:+d}"
+            for key, label in (
+                ("trust_delta", "信任"),
+                ("affinity_delta", "亲近"),
+                ("grievance_delta", "怨气"),
+            )
+            if p[key]
+        )
+        return f"{actor}对{names[p['other_id']]}的感受变了 · {changes}。"
+    if kind.startswith("life."):
+        verb = {
+            "life.adopted": "想",
+            "life.progressed": "正在努力",
+            "life.fulfilled": "已经做到 · ",
+            "life.reconsidered": "重新打算，想",
+        }.get(kind, "")
+        return f"{actor}{verb}{GOALS[p['kind']]}（{p['progress']}/{p['target']}）。"
+    return ""
+
 
 def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
     """Describe observed actions only. Never infer a motive from the end state."""
@@ -19,7 +61,10 @@ def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
         return f"{names[event.actor_id]}当面质问了{names[p['target_id']]}。"
     if kind == "obligation.created" and p["kind"] == "resource_debt" and p["resource"] == "food":
         return f"{names[p['debtor_id']]}欠了{names[p['creditor_id']]}{p['quantity']}份粮，第{p['due_tick']}回合到期。"
-    if kind in {"social.request_resolved", "social.repaid", "social.helped"} and p.get("resource") == "food":
+    if (
+        kind in {"social.request_resolved", "social.repaid", "social.helped"}
+        and p.get("resource") == "food"
+    ):
         person, target = names[event.actor_id], names[p["target_id"]]
         if kind == "social.request_resolved":
             if p["outcome"] == "accepted":
@@ -55,8 +100,9 @@ def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="临时创建一座镇，按人物见闻读分粮故事。")
+    parser = argparse.ArgumentParser(description="临时创建一座镇，按人物见闻读故事。")
     parser.add_argument("--config", type=Path, default=Path(__file__).with_suffix(".json"))
+    parser.add_argument("--lives", action="store_true", help="为这次临时模拟开启人物人生")
     parser.add_argument("--actor", help="视角人物姓名，默认为第一位主角")
     parser.add_argument("--ticks", type=int, default=5)
     parser.add_argument("--trait", nargs=3, metavar=("姓名", "性格", "分值"))
@@ -64,6 +110,8 @@ def main() -> None:
     if args.ticks < 1:
         parser.error("回合数须大于零")
     data = json.loads(args.config.read_text(encoding="utf-8"))
+    if args.lives:
+        data["character_lives"] = True
     if args.trait:
         name, trait, value = args.trait
         member = next((m for m in data.get("cast", []) if m["name"] == name), None)
@@ -78,7 +126,8 @@ def main() -> None:
             initial = replay_world(runner.store.read("main"))
             names = {
                 key: actor.components["identity"]["name"]
-                for key, actor in initial.entities.items() if actor.kind == "character"
+                for key, actor in initial.entities.items()
+                if actor.kind == "character"
             }
             actor_id = next((key for key, name in names.items() if name == viewpoint), None)
             if actor_id is None:
@@ -86,10 +135,13 @@ def main() -> None:
             runner.run(args.ticks)
             view = NarratorReadAPI(WorldInspector(runner.store)).context(perspective_actor_id=actor_id)
             print(f"《{config.name}》 · {viewpoint}所见 · 前{args.ticks}回合")
-            lines = [
-                f"第{e.tick}回合 [#{e.sequence}]  {line}"
-                for e in view.events if (line := describe(e, names))
-            ]
+            lines = []
+            for e in view.events:
+                line = describe(e, names)
+                if not line and config.character_lives:
+                    line = personal(e, names)
+                if line:
+                    lines.append(f"第{e.tick}回合 [#{e.sequence}]  {line}")
             print("\n".join(lines) or "尚未目睹分粮之约或争执。")
 
 

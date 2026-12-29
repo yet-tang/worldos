@@ -24,6 +24,92 @@ const STORY_RATIONS=new Map([
   ['social.promise_lapsed',['约定作罢','Promise lapsed']]
 ]);
 for(const key of STORY_RATIONS.keys()) STORY_SOCIAL_FACTS.add(key);
+// Private experiences have their own rendering path. Do not include them in
+// shared activity, or repeat them in memory and belief lists.
+const STORY_PRIVATE_FACTS=new Set([
+  'life.adopted','life.progressed','life.reconsidered','life.fulfilled',
+  'confidence.formed','confidence.shared','bond.changed'
+]);
+for(const kind of STORY_PRIVATE_FACTS) UI_TECHNICAL_FACTS.add(kind);
+function storyPrivateEvent(e){
+  const p=e.payload||{};
+  return STORY_PRIVATE_FACTS.has(e.event_type)||STORY_PRIVATE_FACTS.has(p.fact_type)
+    ||STORY_PRIVATE_FACTS.has(p.content?.fact_type)
+    ||(e.event_type==='entity.component_set'&&['secrets','aspiration','initial_life_goal'].includes(p.component));
+}
+function storyLifeSection(a){
+  // Only use this resident's own observations. A listener may know a secret
+  // without knowing whether anyone else heard it too.
+  const id=a?.actor_id;
+  if(!id||id!==selectedActor) return '';
+  const zh=lang==='zh', goal=a.entity?.components?.aspiration;
+  const title=k=>({
+    security:['存下口粮（已扣欠粮）','Build food reserves after debts'],
+    belonging:['结交信得过的朋友','Build trusted friendships'],
+    care:['分粮帮助他人','Give food to others'],
+    discovery:['走访不同地方','Visit different places'],
+    standing:['守信立足','Keep commitments']
+  }[k]?.[zh?0:1]||k);
+  const turn=n=>zh?`第 ${n} 回合`:`Turn ${n}`;
+  const changes=[], secrets=[];
+  for(const o of a.observations||[]){
+    if(o.observer_id!==id||!STORY_PRIVATE_FACTS.has(o.fact_type)) continue;
+    const {type,actorId,payload:p}=uiFactEnvelope(o.data,o.fact_type);
+    let line='';
+    if(type==='confidence.formed'&&actorId===id&&p.owner_id===id){
+      line=zh?'自己的秘密':'Personal secret';
+    }else if(type==='confidence.shared'&&actorId&&p.target_id){
+      if(actorId===id) line=zh?`向${actorLabel(p.target_id)}倾诉`:`Confided in ${actorLabel(p.target_id)}`;
+      else if(p.target_id===id) line=zh?`${actorLabel(actorId)}私下告诉我`:`${actorLabel(actorId)} confided in me`;
+    }else if(actorId===id&&type==='life.reconsidered'){
+      const before=p.previous_kind?title(p.previous_kind)+' → ':'';
+      line=(zh?'改变志向 · ':'Changed course · ')+before+title(p.kind);
+    }else if(actorId===id&&type==='life.fulfilled'){
+      line=(zh?'达成目标 · ':'Achieved · ')+title(p.kind);
+    }else if(actorId===id&&type==='bond.changed'&&p.other_id){
+      const shifts=[['trust',zh?'信任':'trust'],['affinity',zh?'亲近':'affinity'],['grievance',zh?'怨气':'grievance']]
+        .map(([key,label])=>[label,Number(p[key+'_delta'])])
+        .filter(([,v])=>Number.isFinite(v)&&v)
+        .map(([label,v])=>`${label} ${v>0?'+':''}${v}`);
+      const reason=p.reason==='confidence.shared'?(zh?'私下倾诉':'Confided')
+        :p.reason==='social.helped'?(zh?'得到帮助':'Received help')
+        :p.reason==='social.repaid'?(zh?'对方还了人情':'Repaid')
+        :STORY_RATIONS.get(p.reason)?.[zh?0:1];
+      if(shifts.length) line=[reason,(zh?'我对':'Towards ')+actorLabel(p.other_id),...shifts].filter(Boolean).join(' · ');
+    }
+    if(!line) continue;
+    const head=`<span class="tag">${esc(turn(o.tick))}</span> ${esc(line)}`;
+    if(type.startsWith('confidence.')){
+      secrets.push(`<div class="item">${head}<div class="knowledge-copy">${esc(p.text)}</div></div>`);
+    }else changes.push(`<div class="item">${head}</div>`);
+  }
+  let html='';
+  if(goal){
+    const done=goal.status==='fulfilled';
+    const state=done?(zh?'已达成':'Achieved'):(zh?'进行中':'In progress');
+    html+=`<div class="section-title">${zh?'人生目标':'Life goal'}</div><div class="item"><div class="knowledge-meta"><strong>${esc(title(goal.kind))}</strong><span class="tag">${state}</span></div>${esc(goal.progress)} / ${esc(goal.target)}</div>`;
+  }
+  if(changes.length) html+=`<div class="section-title">${zh?'近来的转变':'Recent changes'}</div><div class="item-list">${changes.slice(-4).reverse().join('')}</div>`;
+  if(secrets.length) html+=`<details><summary>${zh?'秘密与倾诉':'In confidence'} · ${secrets.length}</summary><div class="item-list">${secrets.reverse().join('')}</div></details>`;
+  return html;
+}
+let storyViewVersion=0;
+function beginStoryView(id){
+  // Clear the former viewpoint immediately, even if the next request fails.
+  selectedActor=id;
+  narratorData=null;
+  $('actorPanel').textContent='';
+  $('actorPanelHint').textContent=t('actorPanelHint');
+  $('narrativeBox').textContent='';
+  $('narratorRaw').textContent='';
+  $('narratorRaw').closest('details').open=false;
+  // The full raw timeline belongs to the operator's omniscient view.
+  const audit=$('eventsRaw').closest('details');
+  audit.open=false;
+  audit.hidden=!!id&&overviewData?.summary?.flags?.character_lives===true;
+  $('eventsRaw').textContent=audit.hidden?'':fmt(eventsData);
+  return ++storyViewVersion;
+}
 function storyRoleTag(role){
   const roles={protagonist:['主角','Protagonist'],supporting:['配角','Supporting'],background:['背景人物','Background']};
   return Object.hasOwn(roles,role)?` <span class="tag">${esc(roles[role][lang==='zh'?0:1])}</span>`:'';
@@ -184,7 +270,7 @@ uiNarrativeDigest=function(events){
   // traffic can otherwise push a whole promise out of the 140-event digest.
   const decisions=[], rest=[];
   for(const e of events||[]){
-    if(STORY_INTERNAL_FACTS.has(e.event_type)) continue;
+    if(STORY_INTERNAL_FACTS.has(e.event_type)||storyPrivateEvent(e)) continue;
     if(STORY_RATIONS.has(e.event_type)||(e.event_type==='social.confronted'&&e.payload?.reason==='broken_promise')) decisions.push(e);
     else rest.push(e);
   }
@@ -195,15 +281,15 @@ uiNarrativeDigest=function(events){
 const _storyBaseRenderEvents=renderEvents;
 renderEvents=function(events){
   const raw=events||[];
-  _storyBaseRenderEvents(raw.filter(e=>!STORY_INTERNAL_FACTS.has(e.event_type)));
+  _storyBaseRenderEvents(raw.filter(e=>!STORY_INTERNAL_FACTS.has(e.event_type)&&!storyPrivateEvent(e)));
   eventsData=raw;
-  $('eventsRaw').textContent=fmt(raw);
+  $('eventsRaw').textContent=$('eventsRaw').closest('details').hidden?'':fmt(raw);
 };
 """
 
 
 _GOAL_OLD = "html+=listSection(t('goals'),a.goals,g=>`<div class=\"item\"><div class=\"knowledge-meta\"><span class=\"tag\">${esc(uiStatusLabel(g.status))}</span><strong>${esc(uiGoalLabel(g.goal_type))}</strong></div><span class=\"hint\">${lang==='zh'?'优先级':'Priority'} ${valueOrDash(g.priority)}</span></div>`);"
-_GOAL_NEW = "html+=storyProfileSection(a);html+=storySocialStructureSection(a);html+=listSection(t('goals'),storyGoals(a.goals),g=>`<div class=\"item\"><div class=\"knowledge-meta\"><span class=\"tag\">${esc(uiStatusLabel(g.status))}</span><strong>${esc(uiGoalLabel(g.goal_type))}</strong>${g.parameters?.source_motivation?`<span class=\"tag\">${esc(storyMotivationLabel(g.parameters.source_motivation))}</span>`:''}</div><span class=\"hint\">${lang==='zh'?'优先级':'Priority'} ${valueOrDash(g.priority)}${g.parameters?.reason?` · ${esc(g.parameters.reason)}`:''}</span></div>`);"
+_GOAL_NEW = "html+=storyLifeSection(a);html+=storyProfileSection(a);html+=storySocialStructureSection(a);html+=listSection(t('goals'),storyGoals(a.goals),g=>`<div class=\"item\"><div class=\"knowledge-meta\"><span class=\"tag\">${esc(uiStatusLabel(g.status))}</span><strong>${esc(uiGoalLabel(g.goal_type))}</strong>${g.parameters?.source_motivation?`<span class=\"tag\">${esc(storyMotivationLabel(g.parameters.source_motivation))}</span>`:''}</div><span class=\"hint\">${lang==='zh'?'优先级':'Priority'} ${valueOrDash(g.priority)}${g.parameters?.reason?` · ${esc(g.parameters.reason)}`:''}</span></div>`);"
 
 
 def _story_html(html: str) -> str:
@@ -212,6 +298,17 @@ def _story_html(html: str) -> str:
     html = html.replace("function renderActor(a){", _STORY_HELPERS + "\nfunction renderActor(a){", 1)
     html = html.replace('<div class="profile-title">${esc(name)}</div>',
                         '<div class="profile-title">${esc(name)}${storyRoleTag(identity.role)}</div>', 1)
+    # Both async loaders write to the same panels. A previous request can
+    # finish after a new selection (including a switch back to the same ID).
+    html = html.replace("selectedActor=id;try", "const view=beginStoryView(id);try", 1)
+    html = html.replace("selectedActor=null;try", "const view=beginStoryView(null);try", 1)
+    html = html.replace(
+        "renderActor(actor);renderNarrative(narrative);",
+        "if(view!==storyViewVersion||actor.actor_id!==id||narrative.perspective_actor_id!==id)return;"
+        "renderActor(actor);renderNarrative(narrative);",
+        1,
+    )
+    html = html.replace("renderOverview(o);renderEvents(e);", "if(view!==storyViewVersion)return;renderOverview(o);renderEvents(e);", 1)
     html = html.replace(_GOAL_OLD, _GOAL_NEW, 1)
     return html
 

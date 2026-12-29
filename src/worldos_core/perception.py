@@ -86,6 +86,9 @@ class PerceptionEngine:
         return store.append_batch(timeline_id, candidates, expected_sequence=expected_sequence)
 
     def _can_perceive(self, observer_id: str, source: Event, state: WorldProjection) -> bool:
+        if state.flags.get("character_lives") is True and source.event_type == "entity.component_set":
+            # A person helping a neighbor does not gain the neighbor's private ledger.
+            return observer_id in source.subject_ids
         if observer_id in source.subject_ids or observer_id == source.actor_id:
             return True
         # A post-action exchange has an explicit local audience. Positions in
@@ -106,5 +109,10 @@ class PerceptionEngine:
 
     @staticmethod
     def _belief_id(observer_id: str, source: Event) -> str:
-        key = json.dumps([observer_id, source.event_type, sorted(source.subject_ids)], separators=(",", ":"))
+        parts = [observer_id, source.event_type, sorted(source.subject_ids)]
+        if source.event_type in {"confidence.formed", "confidence.shared"}:
+            parts.append(source.payload["secret_id"])
+        elif source.event_type == "bond.changed":
+            parts.append(source.payload["other_id"])
+        key = json.dumps(parts, separators=(",", ":"))
         return f"blf_{hashlib.sha256(key.encode()).hexdigest()[:24]}"

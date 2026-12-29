@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Protocol, Sequence
 
 from .events import Event, NewEvent
+from .social import SocialProjection
 from .world import WorldProjection
 
 
@@ -13,6 +14,7 @@ class ModuleContext:
     tick: int
     world: WorldProjection
     history: tuple[Event, ...]
+    social: SocialProjection | None = None
 
 
 class WorldModule(Protocol):
