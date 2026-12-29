@@ -17,6 +17,16 @@ def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
     kind, p = event.event_type, event.payload
     if kind == "social.confronted":
         return f"{names[event.actor_id]}当面质问了{names[p['target_id']]}。"
+    if kind == "obligation.created" and p["kind"] == "resource_debt" and p["resource"] == "food":
+        return f"{names[p['debtor_id']]}欠了{names[p['creditor_id']]}{p['quantity']}份粮，第{p['due_tick']}回合到期。"
+    if kind in {"social.request_resolved", "social.repaid", "social.helped"} and p.get("resource") == "food":
+        person, target = names[event.actor_id], names[p["target_id"]]
+        if kind == "social.request_resolved":
+            if p["outcome"] == "accepted":
+                return f"{person}开口求粮，{target}给了{p['quantity']}份。"
+            return f"{person}向{target}求粮，被拒绝了。"
+        verb = "还给" if kind == "social.repaid" else "主动分给"
+        return f"{person}{verb}{target}{p['quantity']}份粮。"
     if "promised_id" not in p or "giver_id" not in p:
         return ""
     giver, friend = names[p["giver_id"]], names[p["promised_id"]]

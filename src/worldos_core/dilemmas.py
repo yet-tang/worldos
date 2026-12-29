@@ -40,6 +40,18 @@ def _claim(actor: EntityProjection) -> int:
     return 0
 
 
+def _spare_food(donor: EntityProjection, recipient_need: int) -> int:
+    if _hunger(donor) >= 60:
+        return 0
+    # At the offer the recipient's need was higher. If the giver has since
+    # caught up, their own priorities decide whether they dip into reserves.
+    own_need = _claim(donor)
+    security = int(donor.components.get("drives", {}).get("security", 50))
+    if own_need and own_need >= recipient_need and security > _trait(donor, "generosity"):
+        return 0
+    return max(0, _food(donor) - 1)
+
+
 class DilemmaModule(BaseWorldModule):
     """A single local promise can face a competing claim before delivery.
 
@@ -190,7 +202,7 @@ class DilemmaModule(BaseWorldModule):
         elif previous.event_type == "social.promise_broken":
             if argument:
                 causes.append(argument.event_id)
-            if _food(actors[giver]) >= 2 and _hunger(actors[giver]) < 60:
+            if _spare_food(actors[giver], claims.get(promised, 0)):
                 event_type, reason = "social.promise_repaired", "surplus_restored"
                 recipients = [promised]
                 ties[promised, giver] = 10
@@ -218,7 +230,7 @@ class DilemmaModule(BaseWorldModule):
             event_type, reason = "social.promise_lapsed", "need_met"
         else:
             donor = actors[giver]
-            spare = _food(donor) - 1 if _hunger(donor) < 60 else 0
+            spare = _spare_food(donor, claims[promised])
             contenders = [k for k in claims if k not in (giver, promised)]
             rival = min(contenders, key=lambda k: (-claims[k], k), default=None)
             # The cost of breaking one's word grows with loyalty. Generous

@@ -102,6 +102,13 @@ class MotivationEngine:
                 memory,
                 planning,
             )
+            if world.flags.get("social_dilemmas") is True and memory:
+                candidates = [
+                    choice for choice in candidates
+                    if choice.goal_type != "confront_rival" or not self._already_answered(
+                        memory, owner_id, choice.parameters["target_id"], tick
+                    )
+                ]
             if not candidates:
                 continue
             candidates.sort(
@@ -339,6 +346,32 @@ class MotivationEngine:
                     )
                 )
         return candidates
+
+    @staticmethod
+    def _already_answered(memory: MemoryProjection, owner: str, other: str, tick: int) -> bool:
+        """A low relationship score alone cannot restart a settled argument."""
+        grievance = answered = -1
+        for record in memory.records_by_owner.get(owner, {}).values():
+            if not record.active or record.kind != "episodic" or record.confidence <= 0 or record.tick >= tick:
+                continue
+            if record.content.get("observer_id") != owner:
+                continue
+            fact = record.content.get("fact_type")
+            data = record.content.get("data")
+            if not isinstance(data, dict) or not isinstance(data.get("payload"), dict):
+                continue
+            payload = data["payload"]
+            if payload.get("promised_id") == owner and payload.get("giver_id") == other:
+                if fact == "social.promise_broken":
+                    grievance = max(grievance, record.tick)
+                elif fact in {"social.promise_forgiven", "social.promise_repaired"}:
+                    answered = max(answered, record.tick)
+            if data.get("actor_id") == owner and payload.get("target_id") == other:
+                if fact == "social.confronted":
+                    answered = max(answered, record.tick)
+                elif fact == "social.request_resolved" and payload.get("outcome") == "rejected":
+                    grievance = max(grievance, record.tick)
+        return answered >= 0 and answered >= grievance
 
     def _due(self, profile_key: str, tick: int) -> bool:
         digest = hashlib.sha256(profile_key.encode("utf-8")).digest()

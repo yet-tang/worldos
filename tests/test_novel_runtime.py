@@ -89,3 +89,41 @@ def test_story_preview_follows_viewpoint_and_does_not_persist_overrides(tmp_path
     path.write_text(json.dumps(config), encoding="utf-8")
     assert "尚未目睹" in preview("--config", str(path), "--actor", "何婶", "--ticks", "1")
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_memory_stops_an_old_quarrel_until_there_is_a_fresh_grievance(tmp_path):
+    from worldos_core.memory import replay_memory
+    from worldos_core.motivation import MotivationEngine
+    from worldos_core.planning import PlannerProjection
+    from worldos_core.world import replay_world
+
+    config = WorldConfig.model_validate_json(EXAMPLE.read_text(encoding="utf-8"))
+    town = WorldCatalog(tmp_path).create(config)
+    with WorldRunner(town.database_path) as runner:
+        runner.run(18)
+        history = runner.store.read("main")
+        assert [e.tick for e in history if e.event_type == "social.confronted"] == [5]
+        # A new grievance remembered by the same person can reopen the dispute.
+        world = replay_world(history)
+        memory = replay_memory(history)
+        person, other = "人物-002", "人物-001"
+        engine = MotivationEngine()
+        tick = next(i for i in range(20, 24) if engine._due("ferry-01:人物-002", i))
+
+        def will_confront():
+            return any(
+                e.event_type == "motivation.considered" and e.actor_id == person
+                and e.payload["goal_type"] == "confront_rival"
+                for e in engine.derive(world, PlannerProjection(), memory=memory, tick=tick)
+            )
+
+        assert not will_confront()
+        old = next(
+            record for record in memory.memories(person, "episodic")
+            if record.content.get("fact_type") == "social.promise_broken"
+        )
+        assert old.content["data"]["actor_id"] == other
+        memory.records_by_owner[person]["fresh"] = old.model_copy(
+            update={"memory_id": "fresh", "tick": tick - 1}
+        )
+        assert will_confront()

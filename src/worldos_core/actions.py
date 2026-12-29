@@ -354,6 +354,10 @@ class RequestResourceRule:
         intent_id = intent.deterministic_id()
         roll = context.resolver.roll(intent_id=intent_id, channel="social.request.accept")
         accepted = available > quantity and roll <= threshold
+        # Preserve legacy event shape. In a town with public ration choices
+        # the observer sees the answer, not the lender's private calculation.
+        private = context.state.flags.get("social_dilemmas") is True
+        decision = {"roll": roll, "threshold": threshold}
         relation_delta = 3 if accepted else -2
         actor_relationships = _relationship_delta(actor, intent.target_id, relation_delta)
         target_relationships = _relationship_delta(target, intent.actor_id, relation_delta)
@@ -380,9 +384,9 @@ class RequestResourceRule:
                     "resource": resource,
                     "quantity": quantity,
                     "outcome": "accepted" if accepted else "rejected",
-                    "roll": roll,
-                    "threshold": threshold,
+                    **({} if private else decision),
                 },
+                metadata=decision if private else {},
             ),
         ]
         if accepted:

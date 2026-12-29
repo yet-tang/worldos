@@ -380,3 +380,56 @@ def test_short_giver_is_not_attributed_to_an_unserved_stranger():
     assert pledge in causes
     assert len(causes) == 2 and all(e.actor_id == "miller" for e in causes)
     assert "competing_id" not in breach.payload
+
+
+@pytest.mark.parametrize("security, expected", [(95, "social.promise_broken"), (10, "social.promise_kept")])
+def test_own_shortage_can_overtake_a_reserve_pledge(security, expected):
+    store = _town(urgency=0)
+    modules = WorldModuleRegistry((DilemmaModule(),))
+
+    def change(actor, component, value, tick=0):
+        store.append_batch(
+            "main",
+            [NewEvent(
+                tick=tick, phase="test", event_type="entity.component_set", subject_ids=(actor,),
+                payload={"component": component, "value": value},
+            )],
+            expected_sequence=len(store.read("main")),
+        )
+
+    change("miller", "drives", {"security": security})
+    change("stranger", "inventory", {"food": 3})
+    change("friend", "inventory", {"food": 2})
+    change("friend", "food_security", {"target_reserve": 5, "pressure": 65})
+    for tick in range(1, 4):
+        if tick == 2:
+            change("miller", "food_security", {"target_reserve": 5, "pressure": 65}, tick=1)
+        history = store.read("main")
+        context = ModuleContext("main", tick, replay_world(history), tuple(history))
+        store.append_batch("main", modules.after_actions(context, ()), expected_sequence=len(history))
+    pledge, result = _story(store.read("main"))
+    assert pledge.payload["promised_id"] == "friend"
+    assert result.event_type == expected
+    if expected == "social.promise_broken":
+        assert result.payload["reason"] == "own_need"
+        assert not result.payload["recipient_ids"]
+
+
+def test_witnesses_see_a_loan_decision_without_the_lenders_private_calculation():
+    from worldos_core.actions import ActionContext, RequestResourceRule
+    from worldos_core.intents import Intent
+    from worldos_core.resolution import DeterministicResolver
+
+    def decision(enabled):
+        world = replay_world(_town(enabled=enabled).read("main"))
+        context = ActionContext("main", world, DeterministicResolver("mill"))
+        intent = Intent(tick=1, intent_type="request_resource", actor_id="friend", target_id="miller")
+        events = RequestResourceRule().resolve(intent, context)
+        return next(e for e in events if e.event_type == "social.request_resolved")
+
+    original = decision(False)
+    public = decision(True)
+    assert public.payload["outcome"] == original.payload["outcome"]
+    for field in ("roll", "threshold"):
+        assert field not in public.payload
+        assert public.metadata[field] == original.payload[field]

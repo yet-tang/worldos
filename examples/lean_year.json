@@ -1,0 +1,10 @@
+{
+  "name": "荒年",
+  "world_type": "agrarian_town",
+  "population": 12,
+  "location_count": 3,
+  "seed": "ordinary-01",
+  "resource_abundance": 10,
+  "conflicts": ["resource_scarcity"],
+  "social_dilemmas": true
+}

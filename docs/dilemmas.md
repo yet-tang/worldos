@@ -12,6 +12,12 @@ In `cast`, name ties with `relationships` and assign a narrative `role` of `prot
 2. Two ticks later the giver considers current local claims and actual supplies. With two spare rations both can receive food. With one, generosity makes the giver more responsive to urgency and loyalty raises the cost of breaking the promise. A diversion damages the injured party's relationship with the giver. A promise can lapse peacefully if need disappears or the parties separate.
 3. A broken promise leaves two ticks for circumstances to change. The giver may make restitution. A generous witness who saw the breach and remains present may offer their own ration. Otherwise the hurt party can confront the giver or forgive them according to assertiveness and their relationship. The updated relationships affect future choices.
 
+A resident can feel short of food while still holding several rations. If the giver’s distress catches up with the claimant’s and their security drive exceeds their generosity, the giver protects their reserve. The same check applies before offering restitution. Loans and promised gifts remain separate. A loan creates a debt and does not count as the gift. In opted-in towns the loan acceptance roll and threshold stay in audit metadata.
+
+The planner checks personal episodic memories before initiating another confrontation. After a confrontation, forgiveness or restitution, a low relationship value alone cannot restart the argument with that person. A later breach or refused request can prompt a fresh response. This uses the resident’s own memories and never looks up another person’s private history.
+
+[Two accounts of the same 37 turns](../examples/lean_year.md) show the interaction of short reserves, forgiveness, lending and another promise in a seed-generated town.
+
 Each location handles one open promise at a time and waits eight ticks after the final outcome before another offer. The module uses a bounded history window. It proposes events alongside other modules for the normal atomic tick commit.
 
 ## Reading a scene
