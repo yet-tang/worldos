@@ -183,6 +183,7 @@ class DilemmaModule(BaseWorldModule):
         recipients: list[str] = []
         ties: dict[tuple[str, str], int] = {}
         details = {}
+        audit = {}
         causes = [previous.event_id]
         if giver not in actors or promised not in actors:
             event_type, reason = "social.promise_lapsed", "not_together"
@@ -223,13 +224,11 @@ class DilemmaModule(BaseWorldModule):
             # The cost of breaking one's word grows with loyalty. Generous
             # residents give more weight to urgency when only one ration remains.
             cost = 30 - _trait(donor, "generosity") // 4 + max(0, _tie(donor, promised)) // 5
-            if rival:
-                details.update(competing_id=rival, competing_claim=claims[rival])
-                if rival in evidence:
-                    causes.append(evidence[rival])
-            details.update(claim=claims[promised], loyalty_cost=cost)
+            details["claim"] = claims[promised]
             if spare <= 0:
                 event_type, reason = "social.promise_broken", "own_need"
+                if giver in evidence:
+                    causes.append(evidence[giver])
             elif rival and spare == 1 and claims[rival] - claims[promised] > cost:
                 event_type, reason = "social.promise_broken", "more_urgent_claim"
                 recipients = [rival]
@@ -239,6 +238,12 @@ class DilemmaModule(BaseWorldModule):
                 if rival and spare >= 2:
                     recipients.append(rival)
                     reason = "enough_for_both"
+            if rival and spare == 1:
+                audit["loyalty_cost"] = cost
+            if rival and rival in recipients:
+                details.update(competing_id=rival, competing_claim=claims[rival])
+                if rival in evidence:
+                    causes.append(evidence[rival])
             if event_type == "social.promise_broken":
                 ties[promised, giver] = -15 if recipients else -6
                 details["response_tick"] = tick + self.response_delay
@@ -248,6 +253,11 @@ class DilemmaModule(BaseWorldModule):
         subjects = tuple(
             dict.fromkeys(key for key in (actor, giver, promised, *recipients) if key in actors)
         )
+        witnesses = actors.keys() - set(subjects)
+        if event_type in {"social.promise_lapsed", "social.promise_disputed"}:
+            # Closing a record is not a public announcement. A new arrival
+            # cannot infer an old promise just because nobody turned up.
+            witnesses.intersection_update((*previous.subject_ids, *previous.metadata.get("witness_ids", ())))
         result = [
             NewEvent(
                 tick=tick,
@@ -256,7 +266,7 @@ class DilemmaModule(BaseWorldModule):
                 actor_id=actor,
                 subject_ids=subjects,
                 correlation_id=previous.correlation_id,
-                metadata={"witness_ids": sorted(actors.keys() - set(subjects))},
+                metadata={"witness_ids": sorted(witnesses), **audit},
                 caused_by=tuple(causes),
                 payload={
                     "giver_id": giver,

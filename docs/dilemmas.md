@@ -2,6 +2,10 @@
 
 Enable `social_dilemmas: true` at world creation to let residents make and reconsider food promises. Roles and names have no influence. The default is off.
 
+Read the [Chinese scene and run the example](../examples/one_bowl.md).
+For a persistent local world, run `worldos-create --config examples/one_bowl.json --data-dir ./data`.
+In `cast`, name ties with `relationships` and assign a narrative `role` of `protagonist`, `supporting` or `background`. A missing job inherits the town default. An explicit null leaves the resident unemployed. Unspecified residents keep generated identities and traits. The built-in runner adds the module automatically when enabled. Callers passing a custom module list must include `DilemmaModule` explicitly.
+
 ## What changes a decision
 
 1. After normal actions, local residents can signal distress. The signals distinguish reserve pressure, an empty larder, hunger and acute hunger. Nobody offers the last ration. A willing resident with a stronger attachment may initially promise food to an old friend even when another resident faces greater need.
@@ -12,7 +16,7 @@ Each location handles one open promise at a time and waits eight ticks after the
 
 ## Reading a scene
 
-Filter by `metadata.module == "dilemmas"` and group by `correlation_id`. Follow `caused_by` to audit decisions, including those made on an inherited timeline. Direct parties are in `subject_ids`. Local bystanders in `metadata.witness_ids` can observe the scene without being counted as parties. Movement during the same tick changes that audience.
+Filter by `metadata.module == "dilemmas"` and group by `correlation_id`. Follow `caused_by` to audit decisions, including those made on an inherited timeline. Direct parties are in `subject_ids`. Local bystanders in `metadata.witness_ids` can observe the scene without being counted as parties. Movement during the same tick changes that audience. A lapse or administrative closure of a dispute is visible only to participants and prior witnesses still there. Internal decision thresholds stay in audit metadata. A donor with no spare food links the decision to their own current evidence when available. Only an actual transfer to the competing claimant links that claimant’s distress to the decision.
 
 - `social.food_promised` records a pledge, with `due_tick` and `pledged_quantity`.
 - `social.promise_kept`, `social.promise_broken` or `social.promise_lapsed` records the decision.

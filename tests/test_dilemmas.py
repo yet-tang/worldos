@@ -316,3 +316,67 @@ def test_only_current_bystanders_observe_the_post_movement_confrontation_once():
         and event.payload["source_event_id"] == confrontation.event_id
     ]
     assert sorted(witnesses) == ["far", "friend", "miller"]
+
+
+@pytest.mark.parametrize("departing", [("friend",), ("friend", "miller", "stranger")])
+def test_missing_appointment_does_not_inform_a_new_arrival(departing):
+    store = _town()
+    initial = _run(store, 1, 1, full=False)
+    store.append_batch(
+        "main",
+        [
+            NewEvent(
+                tick=1,
+                phase="test",
+                event_type="entity.moved",
+                subject_ids=(actor,),
+                payload={"to_location_id": "square" if actor == "far" else "hill"},
+            )
+            for actor in (*departing, "far")
+        ],
+        expected_sequence=len(initial),
+    )
+    events = _run(store, 2, 3, full=False)
+    lapse = next(e for e in events if e.event_type == "social.promise_lapsed")
+    observers = {
+        e.actor_id for e in events if e.event_type == "observation.created"
+        and e.payload["source_event_id"] == lapse.event_id
+    }
+    assert observers == {"friend", "miller", "stranger"} - set(departing)
+    assert "far" not in lapse.metadata["witness_ids"]
+
+
+def test_private_tradeoff_stays_out_of_witness_memories():
+    history = _run(_town(), 1, 3)
+    breach = _story(history)[1]
+    assert breach.metadata["loyalty_cost"] > 0
+    assert "loyalty_cost" not in breach.payload
+    for event in history:
+        if event.event_type in {"observation.created", "belief.updated"}:
+            assert "loyalty_cost" not in str(event.payload)
+
+
+def test_short_giver_is_not_attributed_to_an_unserved_stranger():
+    store = _town()
+    initial = _run(store, 1, 1)
+    store.append_batch(
+        "main",
+        [
+            NewEvent(
+                tick=1,
+                phase="test",
+                event_type="entity.component_set",
+                subject_ids=("miller",),
+                payload={"component": "inventory", "value": {"food": 1}},
+            )
+        ],
+        expected_sequence=len(initial),
+    )
+    history = _run(store, 2, 3)
+    pledge, breach = _story(history)
+    assert breach.payload["reason"] == "own_need"
+    assert breach.payload["recipient_ids"] == []
+    causes = [e for e in history if e.event_id in breach.caused_by]
+    assert pledge in causes
+    assert len(causes) == 2 and all(e.actor_id == "miller" for e in causes)
+    assert "competing_id" not in breach.payload
