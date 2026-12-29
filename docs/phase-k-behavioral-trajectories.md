@@ -107,3 +107,19 @@ Phase K is complete when production E2E demonstrates all of the following:
 6. re-running the same event histories yields identical trajectory, phenotype, comparison, and campaign fingerprints;
 7. invalid causal trials remain excluded even if their behavioral paths diverge;
 8. temporary worlds are cleaned and protected production worlds remain unchanged.
+
+## Evidence and comparison semantics (revision 2)
+
+Behavioral equality follows the selected ordered milestones (type, tick, actor and subjects).
+Timeline labels, sequence offsets, IDs, query bounds and response limits do not enter this
+content fingerprint. Rebuild both sides before comparing against older fingerprints.
+The trajectory preview still defaults to 5,000 events. A truncated preview sets
+`sequence_truncated`. When a difference lies outside the comparable prefix,
+`divergence_search_complete=false` indicates that its location is unknown. Read a
+larger preview to locate it. Phenotype timing and counts always use the full selection.
+
+Conflict phenotypes include runtime `decision.evidence` only for decisions
+`resource_conflict_propensity` (evaluation) and `resource_conflict` (escalation).
+They map to `resource_conflict_propensity` and `decision.resource_conflict` respectively.
+Use the `conflict.resolved` count for actual resolutions. The raw trajectory and
+store retain original event types. Generic decision evidence is not a conflict.
