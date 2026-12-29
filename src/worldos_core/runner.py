@@ -8,6 +8,7 @@ from typing import Iterable
 from pydantic import BaseModel, Field
 
 from .adaptive import AdaptiveMemoryModule
+from .dilemmas import DilemmaModule
 from .events import Event, NewEvent
 from .modules import WorldModule
 from .scheduler import DeterministicTickEngine, TickResult
@@ -51,7 +52,7 @@ class WorldRunner:
         database_path: str | Path,
         *,
         timeline_id: str = "main",
-        world_seed: str | int = "worldos",
+        world_seed: str | int | None = None,
         snapshot_interval: int = 100,
         modules: Iterable[WorldModule] | None = None,
         auto_recover: bool = True,
@@ -61,12 +62,21 @@ class WorldRunner:
         self.database_path = Path(database_path)
         self.store = SQLiteEventStore(self.database_path)
         self.timeline_id = timeline_id
+        # Decide module membership once from the immutable bootstrap. Avoid
+        # changing tick.completed metadata or seed defaults in existing worlds.
+        start = self.store.read(timeline_id, through_sequence=1)
+        flags = start[0].payload.get("flags", {}) if start and start[0].event_type == "world.created" else {}
+        dilemmas = flags.get("social_dilemmas") is True
+        if world_seed is None:
+            world_seed = flags.get("seed", "worldos") if dilemmas else "worldos"
         self.world_seed = world_seed
         self.snapshot_interval = snapshot_interval
         configured_modules = tuple(modules) if modules is not None else (
             AdaptiveMemoryModule(),
             SurvivalEconomyModule(),
         )
+        if modules is None and dilemmas:
+            configured_modules += (DilemmaModule(),)
         self.engine = DeterministicTickEngine(
             self.store,
             world_seed=world_seed,

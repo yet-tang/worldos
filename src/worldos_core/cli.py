@@ -175,7 +175,7 @@ def initialize_persistent_world(database: str) -> None:
     _dump({"database": database, "timeline_id": "main", "initialized": True})
 
 
-def runner_command(command: str, database: str, timeline: str, seed: str, **options: Any) -> None:
+def runner_command(command: str, database: str, timeline: str, seed: str | None, **options: Any) -> None:
     with WorldRunner(
         database,
         timeline_id=timeline,
@@ -204,7 +204,7 @@ def runner_command(command: str, database: str, timeline: str, seed: str, **opti
 def _add_runner_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--db", required=True, help="SQLite world database")
     parser.add_argument("--timeline", default="main")
-    parser.add_argument("--seed", default="worldos")
+    parser.add_argument("--seed", help="Override the default resolution seed")
 
 
 def main() -> None:
