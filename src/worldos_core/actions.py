@@ -356,7 +356,9 @@ class RequestResourceRule:
         accepted = available > quantity and roll <= threshold
         # Preserve legacy event shape. In a town with public ration choices
         # the observer sees the answer, not the lender's private calculation.
-        private = context.state.flags.get("social_dilemmas") is True
+        private = any(
+            context.state.flags.get(flag) is True for flag in ("social_dilemmas", "character_lives")
+        )
         decision = {"roll": roll, "threshold": threshold}
         relation_delta = 3 if accepted else -2
         actor_relationships = _relationship_delta(actor, intent.target_id, relation_delta)

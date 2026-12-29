@@ -6,6 +6,7 @@ from collections import defaultdict
 
 from .events import Event, NewEvent
 from .modules import BaseWorldModule, ModuleContext
+from .social import SocialProjection, tie_score
 from .world import EntityProjection
 
 
@@ -23,6 +24,14 @@ def _tie(actor: EntityProjection, other_id: str) -> int:
 
 def _trait(actor: EntityProjection, name: str) -> int:
     return int(actor.components.get("personality", {}).get(name, 50))
+
+
+def _commitment(actor: EntityProjection, other: str, social: SocialProjection | None) -> int:
+    if social is None:
+        return _trait(actor, "generosity") + _tie(actor, other)
+    aim = actor.components.get("aspiration", {})
+    bias = {"care": 15, "security": -15}.get(aim.get("kind"), 0) if aim.get("status") == "active" else 0
+    return _trait(actor, "generosity") + tie_score(actor, other, social) + bias
 
 
 def _claim(actor: EntityProjection) -> int:
@@ -102,7 +111,7 @@ class DilemmaModule(BaseWorldModule):
             previous = recent.get(place)
             claims = {key: value for key, actor in actors.items() if (value := _claim(actor))}
             if previous is None:
-                offer = self._offer(actors, claims)
+                offer = self._offer(actors, claims, context.social)
                 if offer:
                     giver, promised = offer
                     output.append(
@@ -134,7 +143,7 @@ class DilemmaModule(BaseWorldModule):
                 previous.event_type == "social.food_promised"
                 and context.tick >= previous.payload["due_tick"]
             ):
-                output.extend(self._resolve(context.tick, actors, claims, previous, evidence))
+                output.extend(self._resolve(context.tick, actors, claims, previous, evidence, social=context.social))
             elif (
                 previous.event_type == "social.promise_broken"
                 and context.tick >= previous.payload["response_tick"]
@@ -143,11 +152,13 @@ class DilemmaModule(BaseWorldModule):
                 argument = confrontations.get(pair)
                 if argument is not None and argument.sequence <= previous.sequence:
                     argument = None
-                output.extend(self._resolve(context.tick, actors, claims, previous, evidence, argument))
+                output.extend(self._resolve(context.tick, actors, claims, previous, evidence, argument, social=context.social))
         return output
 
     @staticmethod
-    def _offer(actors: dict[str, EntityProjection], claims: dict[str, int]) -> tuple[str, str] | None:
+    def _offer(
+        actors: dict[str, EntityProjection], claims: dict[str, int], social: SocialProjection | None = None,
+    ) -> tuple[str, str] | None:
         # A strong tie can motivate a stingy giver to promise food to an old friend.
         offers = []
         for giver, actor in actors.items():
@@ -156,7 +167,7 @@ class DilemmaModule(BaseWorldModule):
             for other, need in claims.items():
                 if need <= claims.get(giver, 0):
                     continue
-                willingness = _trait(actor, "generosity") + _tie(actor, other)
+                willingness = _commitment(actor, other, social)
                 if willingness >= 45:
                     offers.append((-(need + willingness), giver, other))
         if not offers:
@@ -165,7 +176,9 @@ class DilemmaModule(BaseWorldModule):
         return giver, promised
 
     @staticmethod
-    def _mediator(actors: dict[str, EntityProjection], breach: Event) -> str | None:
+    def _mediator(
+        actors: dict[str, EntityProjection], breach: Event, social: SocialProjection | None = None,
+    ) -> str | None:
         # Knowing a fact and being able to act on it are separate conditions.
         promised = breach.payload["promised_id"]
         parties = {breach.payload["giver_id"], promised, *breach.payload["recipient_ids"]}
@@ -174,7 +187,7 @@ class DilemmaModule(BaseWorldModule):
             if key in parties or key not in actors:
                 continue
             witness = actors[key]
-            willingness = _trait(witness, "generosity") + _tie(witness, promised)
+            willingness = _commitment(witness, promised, social)
             if willingness >= 75 and _food(witness) >= 2 and _hunger(witness) < 45:
                 candidates.append((-willingness, key))
         return min(candidates)[1] if candidates else None
@@ -187,6 +200,8 @@ class DilemmaModule(BaseWorldModule):
         previous: Event,
         evidence: dict[str, str],
         argument: Event | None = None,
+        *,
+        social: SocialProjection | None = None,
     ) -> list[NewEvent]:
         giver = previous.payload["giver_id"]
         promised = previous.payload["promised_id"]
@@ -206,7 +221,7 @@ class DilemmaModule(BaseWorldModule):
                 event_type, reason = "social.promise_repaired", "surplus_restored"
                 recipients = [promised]
                 ties[promised, giver] = 10
-            elif promised in claims and (witness := self._mediator(actors, previous)):
+            elif promised in claims and (witness := self._mediator(actors, previous, social)):
                 actor = witness
                 event_type, reason = "social.promise_mediated", "witness_intervened"
                 recipients = [promised]
@@ -218,7 +233,7 @@ class DilemmaModule(BaseWorldModule):
                 event_type, reason = "social.promise_disputed", "already_confronted"
             else:
                 actor, target = promised, giver
-                anger = _trait(actors[promised], "assertiveness") - _tie(actors[promised], giver)
+                anger = _trait(actors[promised], "assertiveness") - tie_score(actors[promised], giver, social)
                 if anger >= 70:
                     event_type, reason = "social.confronted", "broken_promise"
                     ties[promised, giver], ties[giver, promised] = -5, -4
@@ -235,7 +250,10 @@ class DilemmaModule(BaseWorldModule):
             rival = min(contenders, key=lambda k: (-claims[k], k), default=None)
             # The cost of breaking one's word grows with loyalty. Generous
             # residents give more weight to urgency when only one ration remains.
-            cost = 30 - _trait(donor, "generosity") // 4 + max(0, _tie(donor, promised)) // 5
+            cost = 30 - _trait(donor, "generosity") // 4 + max(0, tie_score(donor, promised, social)) // 5
+            aim = donor.components.get("aspiration", {})
+            if social is not None and aim.get("status") == "active" and aim.get("kind") == "standing":
+                cost += 12
             details["claim"] = claims[promised]
             if spare <= 0:
                 event_type, reason = "social.promise_broken", "own_need"

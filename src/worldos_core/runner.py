@@ -68,7 +68,7 @@ class WorldRunner:
         flags = start[0].payload.get("flags", {}) if start and start[0].event_type == "world.created" else {}
         dilemmas = flags.get("social_dilemmas") is True
         if world_seed is None:
-            world_seed = flags.get("seed", "worldos") if dilemmas else "worldos"
+            world_seed = flags.get("seed", "worldos") if dilemmas or flags.get("character_lives") is True else "worldos"
         self.world_seed = world_seed
         self.snapshot_interval = snapshot_interval
         configured_modules = tuple(modules) if modules is not None else (

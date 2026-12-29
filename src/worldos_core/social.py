@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -83,7 +84,19 @@ class SocialProjection(BaseModel):
         )
 
 
+def tie_score(actor: EntityProjection, other_id: str, social: SocialProjection | None) -> int:
+    """Combine familiarity with the resident's own experience of the other."""
+    ties = actor.components.get("relationships", {})
+    base = int(ties.get(other_id, 0)) if isinstance(ties, dict) else 0
+    if social is None:
+        return _clamp(base)
+    bond = social.bond(actor.entity_id, other_id)
+    # Liking someone is less reassuring than knowing they keep their word.
+    return _clamp(base + (2 * bond.trust + bond.affinity) // 4 - bond.grievance)
+
+
 SOCIAL_EVENT_TYPES = {
+    "bond.changed",
     "social.interacted",
     "social.helped",
     "social.request_resolved",
@@ -103,6 +116,19 @@ def reduce_social(state: SocialProjection, event: Event) -> SocialProjection:
     next_state.bonds_by_actor = dict(state.bonds_by_actor)
     next_state.obligations = state.obligations
     next_state.applied_event_ids = [*state.applied_event_ids, event.event_id]
+
+    if event.event_type == "bond.changed":
+        if not event.actor_id or event.subject_ids != (event.actor_id,):
+            raise ValueError("a bond change must be private to its owner")
+        _adjust_bond(
+            next_state,
+            event.actor_id,
+            event.payload["other_id"],
+            trust=event.payload["trust_delta"],
+            affinity=event.payload["affinity_delta"],
+            grievance=event.payload["grievance_delta"],
+        )
+        return next_state
 
     if event.event_type == "obligation.created":
         obligation = SocialObligation(**event.payload)
@@ -171,6 +197,114 @@ def replay_social(events: list[Event], initial: SocialProjection | None = None) 
     for event in events:
         state = reduce_social(state, event)
     return state
+
+
+def _bond_responses(source: Event) -> Iterator[tuple[str, str, str]]:
+    """Yield direct experiences as (resident, other, experience).
+
+    A witness can observe food changing hands without receiving it. In
+    particular, another neighbor's generosity cannot repair the donor's debt.
+    """
+    p = source.payload
+    actor = source.actor_id
+    if not actor:
+        return
+    if source.event_type == "social.promise_broken":
+        yield p["promised_id"], actor, "disappointed"
+    if source.event_type in {
+        "social.promise_broken", "social.promise_kept",
+        "social.promise_mediated", "social.promise_repaired",
+    }:
+        for recipient in sorted(set(p["recipient_ids"])):
+            honored = recipient == p["promised_id"] and actor == p["giver_id"]
+            yield recipient, actor, "honored" if honored else "received"
+    elif source.event_type == "social.promise_forgiven":
+        yield actor, p["giver_id"], "forgave"
+    elif source.event_type == "confidence.shared" and p["owner_id"] == actor:
+        yield p["target_id"], actor, "confided"
+    elif source.event_type in {"social.helped", "social.repaid"}:
+        # The ordinary reducer already credits trust and affection for these.
+        yield p["target_id"], actor, "relief"
+
+
+def _response_deltas(
+    actor: EntityProjection, bond: SocialBond, experience: str,
+) -> tuple[int, int, int]:
+    """Trust, affinity and grievance can change independently."""
+    traits = actor.components.get("personality", {})
+    security = actor.components.get("drives", {}).get("security", 50)
+    generosity = traits.get("generosity", 50)
+    if experience == "disappointed":
+        # Reliance raises the cost of a broken promise. Compassion moderates
+        # resentment without making the promise more reliable.
+        loss = 7 + security // 20 + max(0, bond.trust) // 15
+        return -loss, -2, 11 - generosity // 15
+    if experience == "confided":
+        # Disclosure is evidence of openness, not of a kept promise.
+        return 1, 2 + traits.get("sociability", 50) // 20, 0
+    relief = 2 + generosity // 25
+    if experience == "honored":
+        return 7, 3, -relief
+    if experience == "received":
+        return 3, 5, -relief
+    # Forgiving, accepting care or receiving repayment can let an old
+    # grievance soften. A single gesture need not restore lost trust.
+    return 0, 0, -relief
+
+
+def derive_bond_events(
+    world: WorldProjection, social: SocialProjection, events: list[Event], *, tick: int,
+) -> list[NewEvent]:
+    """Record private responses to this tick's actual exchanges in event order.
+
+    The caller has already projected ordinary actions. Stage only the extra
+    responses here so consecutive gestures cannot spend the same grievance.
+    """
+    if world.flags.get("character_lives") is not True:
+        return []
+    staged = social.model_copy(update={"bonds_by_actor": dict(social.bonds_by_actor)})
+    seen = {
+        (event.actor_id, cause)
+        for event in events if event.event_type == "bond.changed"
+        for cause in event.caused_by
+    }
+    changes: list[NewEvent] = []
+    for source in sorted(events, key=lambda event: event.sequence):
+        if source.tick != tick:
+            continue
+        for owner, other, experience in _bond_responses(source):
+            if owner == other or (owner, source.event_id) in seen:
+                continue
+            if owner not in source.subject_ids or other not in source.subject_ids:
+                continue
+            resident = world.entities.get(owner)
+            if resident is None or resident.kind != "character" or not resident.active:
+                continue
+            seen.add((owner, source.event_id))
+            before = staged.bond(owner, other)
+            trust, affinity, grievance = _response_deltas(resident, before, experience)
+            _adjust_bond(
+                staged, owner, other, trust=trust, affinity=affinity, grievance=grievance,
+            )
+            after = staged.bond(owner, other)
+            if before == after:
+                continue
+            changes.append(NewEvent(
+                tick=tick,
+                phase="module",
+                event_type="bond.changed",
+                actor_id=owner,
+                subject_ids=(owner,),
+                caused_by=(source.event_id,),
+                payload={
+                    "other_id": other,
+                    "reason": source.event_type,
+                    "trust_delta": after.trust - before.trust,
+                    "affinity_delta": after.affinity - before.affinity,
+                    "grievance_delta": after.grievance - before.grievance,
+                },
+            ))
+    return changes
 
 
 class SocialStructureEngine:

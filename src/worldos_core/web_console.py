@@ -143,6 +143,8 @@ label{font-size:12px;color:#b9c8dc}input,select{width:100%;border:1px solid #304
 
         <div class="step">
           <div class="step-title">04 · 居民互动</div>
+          <label class="check"><input id="characterLives" type="checkbox">开启人生目标、秘密与长期关系</label>
+          <div class="notice" style="margin:9px 0 12px">每个人都有自己想过的生活。相处的经历会影响他们信任谁、向谁说心里话。</div>
           <label class="check"><input id="socialDilemmas" type="checkbox">开启粮食之约</label>
           <div class="notice" style="margin-top:9px">当邻居缺粮时，居民可以许诺分粮。遇到更急需帮助的人，居民会怎样取舍？</div>
         </div>
@@ -227,6 +229,7 @@ $('createForm').onsubmit=async e=>{
       location_count:Number($('locationCount').value),
       resource_abundance:Number($('resource').value),
       social_stability:Number($('stability').value),
+      character_lives:$('characterLives').checked,
       social_dilemmas:$('socialDilemmas').checked,
       conflicts:[...document.querySelectorAll('input[name=conflict]:checked')].map(x=>x.value),
       seed:$('seed').value

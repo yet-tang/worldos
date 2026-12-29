@@ -1,0 +1,31 @@
+{
+  "name": "芦湾",
+  "seed": "worldos",
+  "population": 3,
+  "location_count": 2,
+  "character_lives": true,
+  "cast": [
+    {
+      "name": "陆青", "role": "protagonist", "location": "集市", "food": 4,
+      "job": null, "wallet": 0, "hunger": 15, "life_goal": "discovery",
+      "personality": {"generosity": 18, "sociability": 32, "risk_tolerance": 40, "assertiveness": 20},
+      "drives": {"belonging": 99, "curiosity": 55, "security": 45, "wealth": 25, "status": 25},
+      "relationships": {"梅九": 5, "竹生": 0},
+      "secrets": [{"text": "渡口那条船，开春就被我典了。", "sensitivity": 30}]
+    },
+    {
+      "name": "梅九", "role": "supporting", "location": "农田", "food": 1,
+      "job": null, "wallet": 0, "hunger": 53,
+      "personality": {"generosity": 20, "sociability": 25, "risk_tolerance": 15},
+      "drives": {"belonging": 15, "curiosity": 10, "security": 60, "wealth": 15, "status": 80},
+      "relationships": {"陆青": 10, "竹生": 0}
+    },
+    {
+      "name": "竹生", "role": "background", "location": "农田", "food": 2,
+      "job": null, "wallet": 0, "hunger": 15,
+      "personality": {"generosity": 25, "sociability": 20, "risk_tolerance": 15},
+      "drives": {"belonging": 10, "curiosity": 15, "security": 40, "wealth": 20, "status": 70},
+      "relationships": {"陆青": 0, "梅九": 15}
+    }
+  ]
+}

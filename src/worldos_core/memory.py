@@ -60,6 +60,8 @@ class MemoryEngine:
                     events.append(self._event(owner_id, episodic_id, "episodic", tick, belief.model_dump(mode="json"), (belief.belief_id,), belief.confidence, 0.7))
                 if belief.confidence >= self.policy.semantic_confidence_threshold:
                     semantic_id = f"mem_semantic_{owner_id}_{belief.fact_type}_{'_'.join(belief.subject_ids) or 'world'}"
+                    if belief.fact_type in {"confidence.formed", "confidence.shared", "bond.changed"}:
+                        semantic_id += f"_{belief.belief_id}"
                     events.append(self._event(owner_id, semantic_id, "semantic", tick, belief.model_dump(mode="json"), (belief.belief_id,), belief.confidence, 0.8))
                 if belief.fact_type in self.policy.identity_fact_types:
                     identity_id = f"mem_identity_{owner_id}_{belief.fact_type}"

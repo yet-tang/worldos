@@ -4,6 +4,8 @@ WorldOS 是一个事件驱动、可回放、可分叉的 AI 世界模拟内核�
 
 ## 从世界历史到小说
 
+[《芦湾 · 船还在吗》](examples/riverbank.md)只改一个人的慷慨程度，读两段不同的人生。也可以从[三个人的初始设定](examples/riverbank.json)开始，观察他们选择人生目标、建立交情和决定是否说出秘密。创世台的“开启人生目标、秘密与长期关系”默认关闭。[查看规则](docs/character-lives.md)
+
 [《荒年 · 两个字》](examples/lean_year.md)从一座没写人物表的小镇开始。十二个人生活了三十七个回合，唐清宁看见一笔粮给出去，却没瞧见它还回来。换到顾时舟的视角，才知道两个人各自错过了什么。
 
 [《渡口镇 · 一碗粮》样章和四种走向](examples/one_bowl.md) · [人物与世界设定](examples/one_bowl.json) · [分粮规则](docs/dilemmas.md)
