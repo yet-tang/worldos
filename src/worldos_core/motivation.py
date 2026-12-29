@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from .events import NewEvent
-from .planning import Goal, PlannerProjection
+from .memory import MemoryProjection
+from .planning import Goal, PlannerProjection, resident_location, witnessed_destination
 from .social import SocialProjection
 from .world import EntityProjection, WorldProjection
 
@@ -34,6 +35,7 @@ class MotivationEngine:
         *,
         tick: int,
         social: SocialProjection | None = None,
+        memory: MemoryProjection | None = None,
     ) -> list[NewEvent]:
         events: list[NewEvent] = []
         actors = {
@@ -41,6 +43,20 @@ class MotivationEngine:
             for entity_id, entity in sorted(world.entities.items())
             if entity.active and entity.kind == "character"
         }
+        # Direct encounters expose local needs and surplus. The public map
+        # must be independent of who happens to occupy a destination.
+        by_place: dict[str, dict[str, EntityProjection]] = {}
+        for actor_id, resident in actors.items():
+            place = resident_location(resident)
+            if place:
+                by_place.setdefault(place, {})[actor_id] = resident
+        locations = {
+            key for key, entity in world.entities.items()
+            if entity.kind == "location" and entity.active and key.strip()
+        }
+        public_map = world.flags.get("locations")
+        if isinstance(public_map, (tuple, list)):
+            locations.update(place for place in public_map if isinstance(place, str) and place.strip())
         for owner_id, actor in actors.items():
             profile_key = f"{world.flags.get('seed', 'worldos')}:{owner_id}"
             personality = self._profile(actor.components.get("personality"), profile_key)
@@ -76,12 +92,15 @@ class MotivationEngine:
             candidates = self._candidates(
                 owner_id,
                 actor,
-                actors,
+                by_place.get(resident_location(actor) or "", {}),
                 personality,
                 drives,
                 profile_key,
                 social,
                 tick,
+                locations,
+                memory,
+                planning,
             )
             if not candidates:
                 continue
@@ -154,6 +173,9 @@ class MotivationEngine:
         profile_key: str,
         social: SocialProjection | None,
         tick: int,
+        locations: set[str],
+        memory: MemoryProjection | None,
+        planning: PlannerProjection,
     ) -> list[MotivationCandidate]:
         components = actor.components
         relationships = components.get("relationships", {})
@@ -170,8 +192,18 @@ class MotivationEngine:
 
         if social is not None:
             obligations = social.open_obligations_for_debtor(owner_id)
-            if obligations:
-                obligation = obligations[0]
+            for obligation in obligations:
+                if obligation.creditor_id not in actors:
+                    sighting = witnessed_destination(memory, owner_id, obligation.creditor_id, tick) if memory else None
+                    if not sighting or sighting[1] == resident_location(actor) or tick >= obligation.due_tick:
+                        continue
+                    # A failed visit needs new information before another trip.
+                    if any(
+                        goal.parameters.get("obligation_id") == obligation.obligation_id
+                        and goal.created_tick > sighting[0]
+                        for goal in planning.goals_by_owner.get(owner_id, {}).values()
+                    ):
+                        continue
                 available = int(inventory.get(obligation.resource, 0))
                 if available >= obligation.quantity and tick > obligation.created_tick:
                     bond = social.bond(owner_id, obligation.creditor_id)
@@ -203,6 +235,7 @@ class MotivationEngine:
                             f"欠{obligation.creditor_id}一份{obligation.resource}人情，想在约定期限前兑现",
                         )
                     )
+                    break
 
         if hunger >= 45 and food <= 1:
             target = self._best_resource_target(owner_id, actors, "food", minimum=3)
@@ -288,7 +321,7 @@ class MotivationEngine:
                 )
 
         if drives["curiosity"] >= 58 and personality["risk_tolerance"] >= 38:
-            destination = self._exploration_target(owner_id, actor, actors, profile_key)
+            destination = self._exploration_target(actor, locations, profile_key)
             if destination is not None:
                 priority = self._clamp(
                     24 + drives["curiosity"] // 3 + personality["risk_tolerance"] // 6,
@@ -424,20 +457,11 @@ class MotivationEngine:
 
     @staticmethod
     def _exploration_target(
-        owner_id: str,
         actor: EntityProjection,
-        actors: dict[str, EntityProjection],
+        public_locations: set[str],
         profile_key: str,
     ) -> str | None:
-        current = actor.components.get("position", {}).get("location_id")
-        locations = sorted(
-            {
-                other.components.get("position", {}).get("location_id")
-                for actor_id, other in actors.items()
-                if actor_id != owner_id and other.components.get("position", {}).get("location_id")
-            }
-            - {current}
-        )
+        locations = sorted(public_locations - {resident_location(actor)})
         if not locations:
             return None
         digest = hashlib.sha256(f"{profile_key}:explore".encode("utf-8")).digest()

@@ -58,7 +58,9 @@ The first baseline supports:
 - **care** → a generous resident may give food to a hungry resident;
 - **belonging** → seek interaction with a weak or neutral social tie;
 - **status** → confront an existing rival non-violently;
-- **curiosity** → explore another populated location.
+- **curiosity** → explore another location on the public map (location entities or `flags.locations`).
+
+Social candidates for requests, help, conversation and confrontation are limited to active residents in the same known place. This model treats local hunger and resource surplus as directly visible. Two missing positions never establish proximity. Map choices do not reveal occupancy.
 
 This is intentionally a small extensible set, not an exhaustive list of human behavior.
 
@@ -86,7 +88,9 @@ Initial social actions:
 - `socialize`;
 - `confront`.
 
-Targeted social plans may first move the actor to the target's current location. Resolution emits semantic audit events such as `social.helped` or `social.request_resolved`; durable consequences use normal world events such as `entity.component_set` and `entity.moved`.
+Targeted social plans can use a goal's explicit `meeting_location_id` or the actor's own last remembered observation of the target moving. Someone in sight can be approached immediately. A creditor who has moved again may be missed, and a failed trip requires fresh evidence before another attempt. The original debt still runs to its deadline. A goal with no route fails once.
+
+Resolution emits semantic audit events such as `social.helped` or `social.request_resolved`. Durable consequences use normal world events such as `entity.component_set` and `entity.moved`.
 
 ## 8. Consequences
 

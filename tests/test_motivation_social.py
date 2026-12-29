@@ -78,6 +78,10 @@ def test_curiosity_can_create_exploration_goal():
     store.append_batch(
         "main",
         [
+            NewEvent(
+                tick=0, phase="bootstrap", event_type="world.created",
+                payload={"flags": {"locations": ["农田", "集市", "河畔"]}},
+            ),
             _actor(
                 "甲",
                 location="农田",
@@ -161,7 +165,10 @@ def test_social_goal_moves_then_interacts_and_completes():
                     owner_id="甲",
                     goal_type="strengthen_relationship",
                     priority=99,
-                    parameters={"target_id": "乙", "source_motivation": "belonging"},
+                    parameters={
+                        "target_id": "乙", "source_motivation": "belonging",
+                        "meeting_location_id": "集市",
+                    },
                 ).model_dump(mode="json"),
             ),
         ],

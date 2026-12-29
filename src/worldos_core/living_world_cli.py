@@ -24,7 +24,13 @@ def main() -> None:
         "run", help="run, restart, branch, and inspect the First Living World"
     )
     run_parser.add_argument("--db", required=True)
-    run_parser.add_argument("--ticks", type=int, default=10_000)
+    run_parser.add_argument(
+        "--mode", choices=("durability", "active"), default="durability",
+        help="durability runs up to 20 behavior ticks then clock only. active simulates every tick",
+    )
+    run_parser.add_argument(
+        "--ticks", type=int, help="target tick (default 10000 for durability, 25 for active)"
+    )
     run_parser.add_argument("--seed", default="first-living-world")
     run_parser.add_argument("--restart-at", type=int)
     run_parser.add_argument("--branch", default="living-world-alternate")
@@ -37,6 +43,7 @@ def main() -> None:
         result = run_first_living_world(
             args.db,
             ticks=args.ticks,
+            mode=args.mode,
             world_seed=args.seed,
             restart_at=args.restart_at,
             branch_timeline_id=args.branch,

@@ -12,7 +12,7 @@ from .motivation import MotivationEngine
 from .needs import NeedEngine
 from .perception import PerceptionEngine
 from .pipeline import IntentPipeline, IntentProcessingResult
-from .planning import GoalPlanner, PlannerProjection, PlanningContext, replay_planning
+from .planning import TARGETED_SOCIAL_GOALS, GoalPlanner, PlannerProjection, PlanningContext, replay_planning
 from .projection_runtime import (
     apply_knowledge_in_place,
     apply_memory_in_place,
@@ -139,6 +139,7 @@ class DeterministicTickEngine:
                 cache.planning,
                 tick=tick,
                 social=cache.social,
+                memory=cache.memory,
             ),
             committed,
             phase_counts,
@@ -171,7 +172,7 @@ class DeterministicTickEngine:
                     phase_counts,
                 )
             if not cache.planning.pending_steps(goal.goal_id):
-                if goal.parameters.get("source_motivation"):
+                if goal.parameters.get("source_motivation") or goal.goal_type in TARGETED_SOCIAL_GOALS:
                     self._append(
                         cache,
                         timeline_id,
