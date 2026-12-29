@@ -9,9 +9,15 @@ import httpx
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
 
 from .agent_services import WorldReadService
+from .behavioral_mechanism import (
+    MechanismSignature,
+    build_mechanism_signature,
+    compare_mechanism_signatures,
+)
 from .behavioral_phenotype import (
     BehavioralPhenotypeComparison,
     build_behavioral_phenotype,
@@ -68,6 +74,24 @@ def _bundle(world_id: str, timeline: str):
     descriptor = service.catalog.get(world_id)
     with SQLiteEventStore(descriptor.database_path) as store:
         return WorldInspector(store).bundle(timeline)
+
+
+def _mechanism_signature(
+    world_id: str,
+    timeline: str,
+    domains: list[str] | None,
+    actor_ids: list[str] | None,
+    from_tick: int | None,
+    to_tick: int | None,
+) -> MechanismSignature:
+    return build_mechanism_signature(
+        _bundle(world_id, timeline).events,
+        timeline_id=timeline,
+        domains=domains,
+        actor_ids=actor_ids,
+        from_tick=from_tick,
+        to_tick=to_tick,
+    )
 
 
 def _control_base_url() -> str:
@@ -358,6 +382,47 @@ def build_mcp() -> FastMCP:
         )
         return compare_behavioral_phenotypes(treatment, control).model_dump(mode="json")
 
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def behavioral_mechanism(
+        world_id: str,
+        timeline: str = "main",
+        domains: list[str] | None = None,
+        actor_ids: list[str] | None = None,
+        from_tick: int | None = None,
+        to_tick: int | None = None,
+    ) -> dict[str, Any]:
+        """Read ordered stages, transitions, evidence anchors and a signature fingerprint.
+
+        Select scarcity, rumor, conflict, trade or social. Actor filters include subjects.
+        Tick bounds are inclusive. Omitted filters include all matching history.
+        """
+        return _mechanism_signature(
+            world_id, timeline, domains, actor_ids, from_tick, to_tick
+        ).model_dump(mode="json")
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def compare_behavioral_mechanism(
+        world_id: str,
+        treatment_timeline: str,
+        control_timeline: str,
+        domains: list[str] | None = None,
+        actor_ids: list[str] | None = None,
+        from_tick: int | None = None,
+        to_tick: int | None = None,
+    ) -> dict[str, Any]:
+        """Read both signatures, first divergence, stage and transition deltas and fingerprint.
+
+        Apply identical domain, actor/subject and inclusive tick filters to both arms.
+        Deltas are treatment minus control. Observed order alone cannot establish causality.
+        """
+        treatment = _mechanism_signature(
+            world_id, treatment_timeline, domains, actor_ids, from_tick, to_tick
+        )
+        control = _mechanism_signature(
+            world_id, control_timeline, domains, actor_ids, from_tick, to_tick
+        )
+        return compare_mechanism_signatures(treatment, control).model_dump(mode="json")
+
     @mcp.tool()
     def plan_experiment_campaign(campaign_name: str, base_seed: str, trial_count: int, protocol_template: dict[str, Any] | None = None) -> dict[str, Any]:
         """Build a deterministic multi-seed causal replication plan without mutating worlds."""
@@ -376,14 +441,16 @@ def build_mcp() -> FastMCP:
         behavioral_outcomes: dict[str, float] | None = None,
         phenotype_comparisons: list[dict[str, Any]] | None = None,
         expected_protocol_template: dict[str, Any] | None = None,
+        mechanism_comparison: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Normalize one causal report and optional Phase K phenotype deltas into campaign evidence."""
+        """Normalize a causal report with optional phenotype deltas and one compare_behavioral_mechanism result."""
         return trial_result_from_causal_report(
             trial_id=trial_id,
             seed=seed,
             causal_report=causal_report,
             behavioral_outcomes=_campaign_behavioral_metrics(behavioral_outcomes, phenotype_comparisons),
             expected_protocol_template=expected_protocol_template,
+            mechanism_comparison=mechanism_comparison,
         ).model_dump(mode="json")
 
     @mcp.tool()
