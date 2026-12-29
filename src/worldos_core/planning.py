@@ -10,10 +10,43 @@ from pydantic import BaseModel, Field
 from .events import Event, NewEvent
 from .intents import Intent
 from .memory import MemoryProjection
-from .world import WorldProjection
+from .world import EntityProjection, WorldProjection
 
 GoalStatus = Literal["active", "completed", "failed", "suspended"]
 StepStatus = Literal["pending", "selected", "completed", "failed"]
+
+TARGETED_SOCIAL_GOALS = frozenset({
+    "request_resource", "help_resident", "repay_obligation", "strengthen_relationship", "confront_rival",
+})
+
+
+def resident_location(entity: EntityProjection) -> str | None:
+    position = entity.components.get("position")
+    place = position.get("location_id") if isinstance(position, dict) else None
+    return place if isinstance(place, str) and place.strip() else None
+
+
+def witnessed_destination(
+    memory: MemoryProjection, owner_id: str, target_id: str, tick: int,
+) -> tuple[int, str] | None:
+    """Use only the observer's own active memories of a move they perceived."""
+    latest: tuple[int, str] | None = None
+    for record in memory.records_by_owner.get(owner_id, {}).values():
+        if not record.active or record.confidence <= 0 or record.tick >= tick:
+            continue
+        belief = record.content
+        if belief.get("fact_type") != "entity.moved" or belief.get("observer_id") != owner_id:
+            continue
+        data = belief.get("data")
+        if not isinstance(data, dict) or data.get("actor_id") != target_id:
+            continue
+        payload = data.get("payload")
+        place = payload.get("to_location_id") if isinstance(payload, dict) else None
+        if isinstance(place, str) and place.strip():
+            candidate = (record.tick, place)
+            if latest is None or candidate > latest:
+                latest = candidate
+    return latest
 
 
 class Goal(BaseModel):
@@ -179,16 +212,24 @@ class GoalPlanner:
         action_type: str,
         arguments: dict[str, Any],
     ) -> list[PlanStep]:
-        target_id = str(goal.parameters.get("target_id", ""))
+        target_id = str(goal.parameters.get("target_id") or "")
         owner = context.world.entities.get(goal.owner_id)
-        target = context.world.entities.get(target_id)
-        if not target_id or owner is None or target is None or not target.active:
+        if not target_id or owner is None or not owner.active or goal.owner_id != context.owner_id:
             return []
         steps: list[PlanStep] = []
-        owner_location = owner.components.get("position", {}).get("location_id")
-        target_location = target.components.get("position", {}).get("location_id")
-        if target_location and owner_location != target_location:
-            steps.append(self._step(goal, len(steps), "move", {"to_location_id": target_location}))
+        here = resident_location(owner)
+        target = context.world.entities.get(target_id)
+        present = here and target is not None and resident_location(target) == here and target.active
+        if not present:
+            # A lead is a destination to try. Never replace it with the target's
+            # unobserved position, even when the target has moved or disappeared.
+            destination = goal.parameters.get("meeting_location_id")
+            if destination is None:
+                sighting = witnessed_destination(context.memory, goal.owner_id, target_id, context.tick)
+                destination = sighting[1] if sighting else None
+            if not isinstance(destination, str) or not destination.strip() or destination == here:
+                return []
+            steps.append(self._step(goal, 0, "move", {"to_location_id": destination}))
         action_arguments = {"target_id": target_id, **arguments}
         steps.append(self._step(goal, len(steps), action_type, action_arguments))
         return steps

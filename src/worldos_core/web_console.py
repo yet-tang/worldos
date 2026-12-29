@@ -142,7 +142,13 @@ label{font-size:12px;color:#b9c8dc}input,select{width:100%;border:1px solid #304
         </div>
 
         <div class="step">
-          <div class="step-title">04 · 可重复性</div>
+          <div class="step-title">04 · 居民互动</div>
+          <label class="check"><input id="socialDilemmas" type="checkbox">开启粮食之约</label>
+          <div class="notice" style="margin-top:9px">当邻居缺粮时，居民可以许诺分粮。遇到更急需帮助的人，居民会怎样取舍？</div>
+        </div>
+
+        <div class="step">
+          <div class="step-title">05 · 可重复性</div>
           <div class="field"><label>世界种子（用于复现）</label><input id="seed" maxlength="120" value="linan-001"></div>
           <div class="notice" style="margin-top:9px">相同配置 + 相同世界种子会得到一致的初始世界。每个世界都有独立的数据文件，不会修改其他世界。</div>
         </div>
@@ -221,6 +227,7 @@ $('createForm').onsubmit=async e=>{
       location_count:Number($('locationCount').value),
       resource_abundance:Number($('resource').value),
       social_stability:Number($('stability').value),
+      social_dilemmas:$('socialDilemmas').checked,
       conflicts:[...document.querySelectorAll('input[name=conflict]:checked')].map(x=>x.value),
       seed:$('seed').value
     };

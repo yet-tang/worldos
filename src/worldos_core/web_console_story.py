@@ -13,6 +13,46 @@ from .web_console_summary import _summarize_html
 _STORY_HELPERS = r"""
 const STORY_SOCIAL_FACTS=new Set(['social.interacted','social.rumor_shared','social.helped','social.requested','social.request_resolved','social.confronted','social.repaid','obligation.created','obligation.fulfilled','obligation.defaulted']);
 const STORY_INTERNAL_FACTS=new Set(['motivation.considered','motivation.selected']);
+const STORY_RATIONS=new Map([
+  ['social.food_promised',['约定分粮','Ration promised']],
+  ['social.promise_kept',['如约分粮','Promise kept']],
+  ['social.promise_broken',['失约','Promise broken']],
+  ['social.promise_repaired',['补上欠粮','Promise repaired']],
+  ['social.promise_mediated',['旁人解围','Witness intervened']],
+  ['social.promise_disputed',['失约争议','Promise disputed']],
+  ['social.promise_forgiven',['谅解','Forgiveness']],
+  ['social.promise_lapsed',['约定作罢','Promise lapsed']]
+]);
+for(const key of STORY_RATIONS.keys()) STORY_SOCIAL_FACTS.add(key);
+function storyRoleTag(role){
+  const roles={protagonist:['主角','Protagonist'],supporting:['配角','Supporting'],background:['背景人物','Background']};
+  return Object.hasOwn(roles,role)?` <span class="tag">${esc(roles[role][lang==='zh'?0:1])}</span>`:'';
+}
+function storyRationLine(type,p){
+  const zh=lang==='zh';
+  const giver=actorLabel(p.giver_id), friend=actorLabel(p.promised_id);
+  if(!giver||!friend) return '';
+  const other=actorLabel(p.competing_id), witness=actorLabel(p.mediator_id);
+  if(type==='social.food_promised') return zh?`${giver}答应在第 ${p.due_tick} 回合给${friend}一份粮。`:`${giver} promised ${friend} a ration for turn ${p.due_tick}.`;
+  if(type==='social.promise_kept'){
+    if(p.reason==='enough_for_both'&&other) return zh?`${giver}有了足够的余粮，给${friend}和${other}各分了一份。`:`${giver} had enough to give one ration each to ${friend} and ${other}.`;
+    return zh?`${giver}把约好的那份粮交给了${friend}。`:`${giver} gave ${friend} the promised ration.`;
+  }
+  if(type==='social.promise_broken'){
+    if(p.reason==='more_urgent_claim'&&other) return zh?`${giver}把粮给了更急需的${other}，${friend}没等到答应的那一份。`:`${giver} gave the ration to ${other}, whose need was more urgent. ${friend} went without the promised share.`;
+    return zh?`${giver}自己也需要留粮，没能按约分给${friend}。`:`${giver} needed to keep food and could not honor the promise to ${friend}.`;
+  }
+  if(type==='social.promise_repaired') return zh?`${giver}又有了余粮，补给${friend}一份。`:`${giver} had food to spare again and made good on the promise to ${friend}.`;
+  if(type==='social.promise_mediated'&&witness) return zh?`${witness}看见${giver}失约，拿出自己的粮，分给${friend}一份。`:`${witness} saw ${giver} break the promise and gave ${friend} a ration from their own stores.`;
+  if(type==='social.promise_disputed') return zh?`${friend}已经当面质问过${giver}，那份粮仍没补上。`:`${friend} confronted ${giver}. The promised ration is still missing.`;
+  if(type==='social.promise_forgiven') return zh?`${friend}原谅了失约的${giver}。`:`${friend} forgave ${giver} for breaking the promise.`;
+  if(type==='social.confronted'&&p.reason==='broken_promise') return zh?`${friend}当面质问${giver}为什么失约。`:`${friend} confronted ${giver} about the broken promise.`;
+  if(type==='social.promise_lapsed'){
+    if(p.reason==='need_met') return zh?`${friend}不再需要这份粮，和${giver}的约定就此作罢。`:`${friend} no longer needed food from ${giver}. The promise lapsed.`;
+    return zh?`${giver}和${friend}未能在约定地点碰面，分粮的事就此作罢。`:`${giver} and ${friend} did not meet at the agreed location. The promise lapsed.`;
+  }
+  return '';
+}
 function storyTraitLabel(key){
   if(lang!=='zh') return key;
   return {sociability:'合群',generosity:'慷慨',assertiveness:'强势',risk_tolerance:'冒险',security:'安全感',belonging:'归属感',status:'地位欲',wealth:'财富欲',curiosity:'好奇心'}[key]||key;
@@ -75,6 +115,7 @@ uiActionLabel=function(type){
 };
 const _storyBaseFactType=uiFactType;
 uiFactType=function(type){
+  if(STORY_RATIONS.has(type)) return STORY_RATIONS.get(type)[lang==='zh'?0:1];
   const labels={'social.interacted':'交往','social.rumor_shared':'交换消息','social.helped':'主动帮助','social.requested':'提出请求','social.request_resolved':'请求结果','social.confronted':'发生争执','social.repaid':'兑现人情','obligation.created':'形成承诺','obligation.fulfilled':'履约','obligation.defaulted':'失约'};
   if(lang==='zh'&&labels[type]) return labels[type];
   return _storyBaseFactType(type);
@@ -82,6 +123,8 @@ uiFactType=function(type){
 const _storyBaseFactSentence=uiFactSentence;
 uiFactSentence=function(value,fallbackType){
   const f=uiFactEnvelope(value,fallbackType);const p=f.payload||{};
+  const line=storyRationLine(f.type,p);
+  if(line) return line;
   const actor=actorLabel(f.actorId||f.subjects?.[0]||'')||'某人';
   const target=actorLabel(p.target_id||p.creditor_id||f.subjects?.[1]||'')||'另一名居民';
   if(f.type==='social.interacted') return lang==='zh'?`${actor}和${target}聊了一会儿，关系更近了一些`:`${actor} spent time with ${target}`;
@@ -98,12 +141,15 @@ uiFactSentence=function(value,fallbackType){
 };
 const _storyBaseEventLabel=eventLabel;
 eventLabel=function(type){
+  if(STORY_RATIONS.has(type)) return STORY_RATIONS.get(type)[lang==='zh'?0:1];
   const labels={'social.interacted':'交往','social.rumor_shared':'交换消息','social.helped':'主动帮助','social.requested':'提出请求','social.request_resolved':'请求结果','social.confronted':'发生争执','social.repaid':'兑现人情','obligation.created':'形成承诺','obligation.fulfilled':'履约','obligation.defaulted':'失约'};
   if(lang==='zh'&&labels[type]) return labels[type];
   return _storyBaseEventLabel(type);
 };
 const _storyBaseEventSummary=eventSummary;
 eventSummary=function(e){
+  const line=storyRationLine(e.event_type,e.payload||{});
+  if(line) return line;
   const p=e.payload||{};const actor=actorLabel(e.actor_id||e.subject_ids?.[0]||'')||'';const target=actorLabel(p.target_id||p.creditor_id||e.subject_ids?.[1]||'')||'';
   if(e.event_type==='social.interacted') return `${actor} ↔ ${target}`;
   if(e.event_type==='social.rumor_shared') return `${actor} → ${target} · ${p.rumor||''}`;
@@ -133,7 +179,19 @@ uiObservationDigest=function(items){
   return [...social,...base.filter(x=>!keys.has(`${x.label}|${x.tick}|${x.text}`))].slice(0,10);
 };
 const _storyBaseNarrativeDigest=uiNarrativeDigest;
-uiNarrativeDigest=function(events){return _storyBaseNarrativeDigest((events||[]).filter(e=>!STORY_INTERNAL_FACTS.has(e.event_type)))};
+uiNarrativeDigest=function(events){
+  // Work exclusively from the current narrator perspective. Ordinary technical
+  // traffic can otherwise push a whole promise out of the 140-event digest.
+  const decisions=[], rest=[];
+  for(const e of events||[]){
+    if(STORY_INTERNAL_FACTS.has(e.event_type)) continue;
+    if(STORY_RATIONS.has(e.event_type)||(e.event_type==='social.confronted'&&e.payload?.reason==='broken_promise')) decisions.push(e);
+    else rest.push(e);
+  }
+  if(!decisions.length) return _storyBaseNarrativeDigest(rest);
+  const rows=decisions.slice(-9).map(e=>`<div class="narrative-event"><span class="tag">${lang==='zh'?'第 '+esc(e.tick)+' 回合':'Turn '+esc(e.tick)}</span><strong>${esc(eventLabel(e.event_type))}</strong> · ${esc(storyRationLine(e.event_type,e.payload||{}))}</div>`).join('');
+  return `<div class="section-title">${lang==='zh'?'粮食之约':'Ration promises'}</div>${rows}`+(rest.length?_storyBaseNarrativeDigest(rest):'');
+};
 const _storyBaseRenderEvents=renderEvents;
 renderEvents=function(events){
   const raw=events||[];
@@ -152,6 +210,8 @@ def _story_html(html: str) -> str:
     if "WorldOS 世界观察台" not in html:
         return html
     html = html.replace("function renderActor(a){", _STORY_HELPERS + "\nfunction renderActor(a){", 1)
+    html = html.replace('<div class="profile-title">${esc(name)}</div>',
+                        '<div class="profile-title">${esc(name)}${storyRoleTag(identity.role)}</div>', 1)
     html = html.replace(_GOAL_OLD, _GOAL_NEW, 1)
     return html
 

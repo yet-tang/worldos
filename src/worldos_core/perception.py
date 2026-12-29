@@ -88,6 +88,10 @@ class PerceptionEngine:
     def _can_perceive(self, observer_id: str, source: Event, state: WorldProjection) -> bool:
         if observer_id in source.subject_ids or observer_id == source.actor_id:
             return True
+        # A post-action exchange has an explicit local audience. Positions in
+        # the ordinary perception snapshot are from before movement this tick.
+        if source.metadata.get("module") == "dilemmas" and source.event_type.startswith("social."):
+            return observer_id in source.metadata.get("witness_ids", ())
         if source.event_type not in self.VISIBLE_EVENTS | self.AUDIBLE_EVENTS:
             return False
         observer = state.entities[observer_id]

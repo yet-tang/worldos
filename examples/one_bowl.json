@@ -1,0 +1,39 @@
+{
+  "name": "渡口镇",
+  "world_type": "agrarian_town",
+  "population": 4,
+  "location_count": 2,
+  "seed": "ferry-01",
+  "social_stability": 50,
+  "social_dilemmas": true,
+  "cast": [
+    {
+      "name": "沈砚", "role": "protagonist", "location": "集市",
+      "food": 2, "wallet": 0, "hunger": 10, "job": null,
+      "personality": {"generosity": 80, "assertiveness": 32, "sociability": 28, "risk_tolerance": 30},
+      "drives": {"belonging": 63, "security": 68, "wealth": 15, "curiosity": 20, "status": 30},
+      "relationships": {"陈渡": 55, "阿禾": 0, "何婶": 5}
+    },
+    {
+      "name": "陈渡", "role": "supporting", "location": "集市",
+      "food": 0, "wallet": 0, "hunger": 49, "job": null,
+      "personality": {"generosity": 35, "assertiveness": 95, "sociability": 28, "risk_tolerance": 32},
+      "drives": {"belonging": 36, "security": 44, "wealth": 42, "curiosity": 21, "status": 69},
+      "relationships": {"沈砚": 5, "阿禾": 0, "何婶": 0}
+    },
+    {
+      "name": "阿禾", "role": "supporting", "location": "集市",
+      "food": 0, "wallet": 0, "hunger": 82, "job": null,
+      "personality": {"generosity": 54, "assertiveness": 25, "sociability": 33, "risk_tolerance": 48},
+      "drives": {"belonging": 80, "security": 83, "wealth": 35, "curiosity": 25, "status": 8},
+      "relationships": {"沈砚": 0, "陈渡": 0, "何婶": 0}
+    },
+    {
+      "name": "何婶", "role": "background", "location": "集市",
+      "food": 2, "wallet": 0, "hunger": 5, "job": null,
+      "personality": {"generosity": 10, "assertiveness": 47, "sociability": 34, "risk_tolerance": 17},
+      "drives": {"belonging": 45, "security": 93, "wealth": 62, "curiosity": 25, "status": 40},
+      "relationships": {"陈渡": 0, "沈砚": 0, "阿禾": 0}
+    }
+  ]
+}
