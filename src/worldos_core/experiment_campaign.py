@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .behavioral_mechanism import checked_mechanism_metrics
+
 
 class CampaignTrialPlan(BaseModel):
     trial_id: str
@@ -36,6 +38,7 @@ class CampaignTrialResult(BaseModel):
     behavioral_outcomes: dict[str, float] = Field(default_factory=dict)
     rejection_reason: str | None = None
     source_fingerprint: str = ""
+    evidence_version: int = Field(default=1, ge=1, le=2)
 
     @field_validator("outcomes", "behavioral_outcomes")
     @classmethod
@@ -203,6 +206,7 @@ def trial_result_from_causal_report(
     causal_report: dict[str, Any],
     behavioral_outcomes: dict[str, float] | None = None,
     expected_protocol_template: dict[str, Any] | None = None,
+    mechanism_comparison: dict[str, Any] | None = None,
 ) -> CampaignTrialResult:
     attribution = causal_report.get("attribution", {}) if isinstance(causal_report, dict) else {}
     pre = causal_report.get("pre_treatment_equivalence", {}) if isinstance(causal_report, dict) else {}
@@ -211,8 +215,17 @@ def trial_result_from_causal_report(
 
     observed_protocol = _observed_protocol(causal_report)
     protocol_match = _protocol_matches(dict(expected_protocol_template or {}), observed_protocol)
-    eligible = bool(attribution.get("eligible"))
-    verified = bool(pre.get("attestation_verified"))
+    eligible = attribution.get("eligible") is True
+    verified = pre.get("attestation_verified") is True and not pre.get("verification_errors")
+    verified = verified and pre.get("valid_for_causal_run", True) is True
+    if any(pre.get(field, seed) != seed for field in ("treatment_seed", "control_seed")):
+        verified = False
+    metrics = {name: float(value) for name, value in (behavioral_outcomes or {}).items()}
+    if any(name.startswith("mechanism.") for name in metrics):
+        raise ValueError("mechanism metrics require a checked comparison")
+    if mechanism_comparison is not None:
+        features = checked_mechanism_metrics(mechanism_comparison, causal_report.get("protocol", {}))
+        metrics.update(features)
     reason = None
     if not protocol_match:
         reason = "trial protocol does not match campaign template"
@@ -225,6 +238,7 @@ def trial_result_from_causal_report(
 
     protocol_fingerprint = _canonical_hash(observed_protocol)
     fingerprint_payload = {
+        "evidence_version": 2,
         "trial_id": trial_id,
         "seed": seed,
         "attestation_digest": str(pre.get("attestation_digest") or ""),
@@ -234,10 +248,11 @@ def trial_result_from_causal_report(
         "observed_protocol": observed_protocol,
         "protocol_fingerprint": protocol_fingerprint,
         "outcomes": outcomes,
-        "behavioral_outcomes": dict(behavioral_outcomes or {}),
+        "behavioral_outcomes": metrics,
     }
     source_fingerprint = _canonical_hash(fingerprint_payload)
     return CampaignTrialResult(
+        evidence_version=2,
         trial_id=trial_id,
         seed=seed,
         attestation_digest=str(pre.get("attestation_digest") or ""),
@@ -247,7 +262,7 @@ def trial_result_from_causal_report(
         observed_protocol=observed_protocol,
         protocol_fingerprint=protocol_fingerprint,
         outcomes=outcomes,
-        behavioral_outcomes=dict(behavioral_outcomes or {}),
+        behavioral_outcomes=metrics,
         rejection_reason=reason,
         source_fingerprint=source_fingerprint,
     )
@@ -307,6 +322,14 @@ def summarize_campaign(
             rejected.append({"trial_id": trial.trial_id, "reason": "trial protocol does not match campaign template"})
             continue
         if result.attribution_eligible and result.attestation_verified and result.protocol_match:
+            # Version 1 allowed integer inputs hashed before float normalization.
+            # Check every new record and never accept unbound mechanism metrics.
+            if result.evidence_version == 2 or any(k.startswith("mechanism.") for k in result.behavioral_outcomes):
+                payload = result.model_dump(mode="json", exclude={"source_fingerprint", "rejection_reason"})
+                if (result.protocol_fingerprint != _canonical_hash(result.observed_protocol)
+                        or result.source_fingerprint != _canonical_hash(payload)):
+                    rejected.append({"trial_id": trial.trial_id, "reason": "trial evidence fingerprint mismatch"})
+                    continue
             eligible.append(result)
         else:
             rejected.append({
