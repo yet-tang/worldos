@@ -19,6 +19,7 @@ const STORY_RATIONS=new Map([
   ['social.promise_broken',['失约','Promise broken']],
   ['social.promise_repaired',['补上欠粮','Promise repaired']],
   ['social.promise_mediated',['旁人解围','Witness intervened']],
+  ['social.promise_disputed',['失约争议','Promise disputed']],
   ['social.promise_forgiven',['谅解','Forgiveness']],
   ['social.promise_lapsed',['约定作罢','Promise lapsed']]
 ]);
@@ -43,6 +44,7 @@ function storyRationLine(type,p){
   }
   if(type==='social.promise_repaired') return zh?`${giver}又有了余粮，补给${friend}一份。`:`${giver} had food to spare again and made good on the promise to ${friend}.`;
   if(type==='social.promise_mediated'&&witness) return zh?`${witness}看见${giver}失约，拿出自己的粮，分给${friend}一份。`:`${witness} saw ${giver} break the promise and gave ${friend} a ration from their own stores.`;
+  if(type==='social.promise_disputed') return zh?`${friend}已经当面质问过${giver}，那份粮仍没补上。`:`${friend} confronted ${giver}. The promised ration is still missing.`;
   if(type==='social.promise_forgiven') return zh?`${friend}原谅了失约的${giver}。`:`${friend} forgave ${giver} for breaking the promise.`;
   if(type==='social.confronted'&&p.reason==='broken_promise') return zh?`${friend}当面质问${giver}为什么失约。`:`${friend} confronted ${giver} about the broken promise.`;
   if(type==='social.promise_lapsed'){

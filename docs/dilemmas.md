@@ -23,3 +23,7 @@ The giver and the original claimant are identified by `giver_id` and `promised_i
 ## Reproducible cases
 
 See [the module tests](../tests/test_dilemmas.py) for matched situations. Changing only the giver's generosity can redirect the ration. Changing the injured party's assertiveness can replace a confrontation with forgiveness. A witness arriving after the breach cannot act on it. These examples describe local rules in this simulation and do not imply a universal model of human behavior.
+
+If the claimant has already confronted the giver since the breach, the module links
+that existing action in its response. Without restitution or mediation it closes the
+thread with `social.promise_disputed` and no duplicate relationship penalty.

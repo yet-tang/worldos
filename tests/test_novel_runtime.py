@@ -14,7 +14,7 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "one_bowl.json"
 @pytest.mark.parametrize(
     "member,trait,value,outcome",
     [
-        (0, "generosity", 80, "social.confronted"),
+        (0, "generosity", 80, "social.promise_disputed"),
         (0, "generosity", 20, "social.promise_kept"),
         (1, "assertiveness", 5, "social.promise_forgiven"),
         (3, "generosity", 85, "social.promise_mediated"),
@@ -52,3 +52,16 @@ def test_personality_changes_outcomes_across_restart_and_branch(
         after = runner.status()
         assert before.world_hash == after.world_hash and before.event_count == after.event_count
         assert runner.store.read("main") == base
+
+
+def test_spontaneous_confrontation_is_not_charged_again(tmp_path):
+    config = WorldConfig.model_validate_json(EXAMPLE.read_text(encoding="utf-8"))
+    town = WorldCatalog(tmp_path).create(config)
+    with WorldRunner(town.database_path) as runner:
+        runner.run(5)
+        history = runner.store.read("main")
+        arguments = [e for e in history if e.event_type == "social.confronted" and e.actor_id == "人物-002"]
+        assert len(arguments) == 1
+        response = next(e for e in history if e.event_type == "social.promise_disputed")
+        assert arguments[0].event_id in response.caused_by
+        assert WorldInspector(runner.store).entity("人物-002").components["relationships"]["人物-001"] == -15

@@ -66,9 +66,14 @@ class DilemmaModule(BaseWorldModule):
         # cause of a decision on a child timeline.
         recent: dict[str, Event] = {}
         evidence: dict[str, str] = {}
+        confrontations: dict[tuple[str, str], Event] = {}
         for event in reversed(context.history):
             if event.event_type == "tick.started" and event.tick <= context.tick - self.cooldown:
                 break
+            if event.event_type == "social.confronted" and event.actor_id:
+                target = event.payload.get("target_id")
+                if isinstance(target, str):
+                    confrontations.setdefault((event.actor_id, target), event)
             if event.tick == context.tick and event.event_type in {
                 "scarcity.perceived",
                 "survival.metabolized",
@@ -122,7 +127,11 @@ class DilemmaModule(BaseWorldModule):
                 previous.event_type == "social.promise_broken"
                 and context.tick >= previous.payload["response_tick"]
             ):
-                output.extend(self._resolve(context.tick, actors, claims, previous, evidence))
+                pair = (previous.payload["promised_id"], previous.payload["giver_id"])
+                argument = confrontations.get(pair)
+                if argument is not None and argument.sequence <= previous.sequence:
+                    argument = None
+                output.extend(self._resolve(context.tick, actors, claims, previous, evidence, argument))
         return output
 
     @staticmethod
@@ -165,6 +174,7 @@ class DilemmaModule(BaseWorldModule):
         claims: dict[str, int],
         previous: Event,
         evidence: dict[str, str],
+        argument: Event | None = None,
     ) -> list[NewEvent]:
         giver = previous.payload["giver_id"]
         promised = previous.payload["promised_id"]
@@ -177,6 +187,8 @@ class DilemmaModule(BaseWorldModule):
         if giver not in actors or promised not in actors:
             event_type, reason = "social.promise_lapsed", "not_together"
         elif previous.event_type == "social.promise_broken":
+            if argument:
+                causes.append(argument.event_id)
             if _food(actors[giver]) >= 2 and _hunger(actors[giver]) < 60:
                 event_type, reason = "social.promise_repaired", "surplus_restored"
                 recipients = [promised]
@@ -186,6 +198,11 @@ class DilemmaModule(BaseWorldModule):
                 event_type, reason = "social.promise_mediated", "witness_intervened"
                 recipients = [promised]
                 details["mediator_id"] = witness
+            elif argument:
+                # A resident already chose to confront the giver. Close the
+                # outstanding promise without applying the action a second time.
+                actor, target = promised, giver
+                event_type, reason = "social.promise_disputed", "already_confronted"
             else:
                 actor, target = promised, giver
                 anger = _trait(actors[promised], "assertiveness") - _tie(actors[promised], giver)
