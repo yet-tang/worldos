@@ -21,10 +21,10 @@ def _request(url: str, *, method: str = "GET", headers: dict[str, str] | None = 
     try:
         with urlopen(request, timeout=10) as response:
             body = response.read().decode("utf-8")
-            return response.status, dict(response.headers.items()), json.loads(body)
+            return response.status, response.headers, json.loads(body)
     except HTTPError as exc:
         body = exc.read().decode("utf-8")
-        return exc.code, dict(exc.headers.items()), json.loads(body)
+        return exc.code, exc.headers, json.loads(body)
 
 
 def _server(tmp_path: Path):

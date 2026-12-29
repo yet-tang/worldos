@@ -60,7 +60,7 @@ def _canonical_hash(payload: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _matches(name: str, event_type: str) -> bool:
+def matches_phenotype(name: str, event_type: str) -> bool:
     configured = PHENOTYPE_EVENT_TYPES.get(name)
     if configured is None:
         raise ValueError(f"unknown phenotype: {name}")
@@ -75,6 +75,17 @@ def _matches(name: str, event_type: str) -> bool:
     return False
 
 
+def behavioral_event_type(event: Event) -> str:
+    """Normalize only the two runtime conflict decisions for behavioral analysis."""
+    if event.event_type == "decision.evidence":
+        decision = event.payload.get("decision")
+        if decision == "resource_conflict_propensity":
+            return "resource_conflict_propensity"
+        if decision == "resource_conflict":
+            return "decision.resource_conflict"
+    return event.event_type
+
+
 def build_behavioral_phenotype(
     events: Iterable[Event], *, timeline_id: str, name: str,
     actor_ids: Iterable[str] | None = None, from_tick: int | None = None, to_tick: int | None = None,
@@ -82,11 +93,14 @@ def build_behavioral_phenotype(
     normalized = name.strip().lower()
     if normalized not in PHENOTYPE_EVENT_TYPES:
         raise ValueError(f"unknown phenotype: {name}")
-    all_events = tuple(events)
-    event_types = sorted({event.event_type for event in all_events if _matches(normalized, event.event_type)})
+    matching = []
+    for event in events:
+        kind = behavioral_event_type(event)
+        if matches_phenotype(normalized, kind):
+            matching.append(event if kind == event.event_type else event.model_copy(update={"event_type": kind}))
     trajectory: BehavioralTrajectory = build_behavioral_trajectory(
-        all_events, timeline_id=timeline_id, event_types=event_types, actor_ids=actor_ids,
-        from_tick=from_tick, to_tick=to_tick,
+        matching, timeline_id=timeline_id, actor_ids=actor_ids,
+        from_tick=from_tick, to_tick=to_tick, max_sequence_events=max(1, len(matching)),
     )
     tick_counts: Counter[int] = Counter(item.tick for item in trajectory.event_sequence)
     first_tick = min(tick_counts) if tick_counts else None
@@ -95,7 +109,7 @@ def build_behavioral_phenotype(
     peak_events = max(tick_counts.values()) if tick_counts else 0
     burst_ticks = sum(1 for count in tick_counts.values() if count >= 2)
     payload = {
-        "name": normalized, "timeline_id": timeline_id, "selected_event_count": trajectory.selected_event_count,
+        "name": normalized, "selected_event_count": trajectory.selected_event_count,
         "event_counts": trajectory.event_counts, "participant_event_counts": trajectory.actor_event_counts,
         "first_tick": first_tick, "last_tick": last_tick, "active_tick_span": active_tick_span,
         "burst_tick_count": burst_ticks, "peak_events_per_tick": peak_events,

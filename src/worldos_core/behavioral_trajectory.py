@@ -28,6 +28,7 @@ class BehavioralTrajectory(BaseModel):
     first_occurrence: dict[str, TrajectoryMilestone] = Field(default_factory=dict)
     last_occurrence: dict[str, TrajectoryMilestone] = Field(default_factory=dict)
     event_sequence: tuple[TrajectoryMilestone, ...] = ()
+    sequence_truncated: bool = False
     trajectory_fingerprint: str
 
 
@@ -42,6 +43,7 @@ class BehavioralTrajectoryComparison(BaseModel):
     event_count_delta: dict[str, int] = Field(default_factory=dict)
     first_occurrence_tick_delta: dict[str, int | None] = Field(default_factory=dict)
     actor_event_count_delta: dict[str, int] = Field(default_factory=dict)
+    divergence_search_complete: bool = True
     comparison_fingerprint: str
 
 
@@ -58,6 +60,11 @@ def _milestone(event: Event) -> TrajectoryMilestone:
         actor_id=event.actor_id,
         subject_ids=tuple(event.subject_ids),
     )
+
+
+def milestone_key(item: TrajectoryMilestone) -> tuple[Any, ...]:
+    # Source offsets locate evidence but are not part of a behavioral difference.
+    return item.event_type, item.tick, item.actor_id, item.subject_ids
 
 
 def _selected(
@@ -115,8 +122,12 @@ def build_behavioral_trajectory(
     last: dict[str, TrajectoryMilestone] = {}
     milestones: list[TrajectoryMilestone] = []
 
+    # Fingerprint all selected milestones even when returning a bounded preview.
+    content = hashlib.sha256()
     for event in selected:
         point = _milestone(event)
+        content.update(json.dumps(milestone_key(point), ensure_ascii=False, separators=(",", ":")).encode())
+        content.update(b"\n")
         first.setdefault(event.event_type, point)
         last[event.event_type] = point
         if event.actor_id:
@@ -126,15 +137,6 @@ def build_behavioral_trajectory(
         if len(milestones) < max_sequence_events:
             milestones.append(point)
 
-    fingerprint_payload = {
-        "timeline_id": timeline_id,
-        "from_tick": from_tick,
-        "to_tick": to_tick,
-        "event_counts": dict(sorted(event_counts.items())),
-        "actor_event_counts": dict(sorted(actor_counts.items())),
-        "event_sequence": [item.model_dump(mode="json") for item in milestones],
-        "selected_event_count": len(selected),
-    }
     return BehavioralTrajectory(
         timeline_id=timeline_id,
         from_tick=from_tick,
@@ -145,7 +147,8 @@ def build_behavioral_trajectory(
         first_occurrence=first,
         last_occurrence=last,
         event_sequence=tuple(milestones),
-        trajectory_fingerprint=_canonical_hash(fingerprint_payload),
+        sequence_truncated=len(milestones) < len(selected),
+        trajectory_fingerprint=content.hexdigest(),
     )
 
 
@@ -161,13 +164,12 @@ def compare_behavioral_trajectories(
     for index in range(common_length):
         left = treatment_seq[index]
         right = control_seq[index]
-        left_signature = (left.event_type, left.tick, left.actor_id, left.subject_ids)
-        right_signature = (right.event_type, right.tick, right.actor_id, right.subject_ids)
-        if left_signature != right_signature:
+        if milestone_key(left) != milestone_key(right):
             divergence_index = index
             divergence_tick = min(left.tick, right.tick)
             break
-    if divergence_index is None and len(treatment_seq) != len(control_seq):
+    if (divergence_index is None and len(treatment_seq) != len(control_seq)
+            and min(treatment.selected_event_count, control.selected_event_count) == common_length):
         divergence_index = common_length
         remaining = treatment_seq[common_length:] or control_seq[common_length:]
         divergence_tick = remaining[0].tick if remaining else None
@@ -205,6 +207,7 @@ def compare_behavioral_trajectories(
         treatment_fingerprint=treatment.trajectory_fingerprint,
         control_fingerprint=control.trajectory_fingerprint,
         identical=identical,
+        divergence_search_complete=identical or divergence_index is not None,
         first_divergence_index=divergence_index,
         first_divergence_tick=divergence_tick,
         event_count_delta=event_delta,
