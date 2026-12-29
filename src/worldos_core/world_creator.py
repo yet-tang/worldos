@@ -7,21 +7,64 @@ import json
 from pathlib import Path
 import random
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator,
+    model_serializer, model_validator,
+)
 
 from .events import NewEvent
+from .motivation import MotivationEngine
 from .sqlite_store import SQLiteEventStore
 
 
 WorldType = Literal["agrarian_town", "modern_community", "island_survival", "mars_colony", "custom"]
 Era = Literal["primitive", "agrarian", "industrial", "modern", "future"]
 ConflictType = Literal["resource_scarcity", "inequality", "external_threat", "disease", "power_struggle"]
+Score = Annotated[int, Field(strict=True, ge=0, le=100)]
+Amount = Annotated[int, Field(strict=True, ge=0)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+Personality = Literal["sociability", "generosity", "assertiveness", "risk_tolerance"]
+Drive = Literal["security", "belonging", "status", "wealth", "curiosity"]
+
+
+class JobConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resource: Name
+    rate: int = Field(strict=True, gt=0)
+
+
+class CastMember(BaseModel):
+    """Named overrides in actor order. Role is solely for narrative selection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Name
+    role: Literal["protagonist", "supporting", "background"] = "background"
+    location: Name | None = None
+    hunger: Score | None = None
+    food: Amount | None = None
+    wallet: Amount | None = None
+    personality: dict[Personality, Score] = Field(default_factory=dict)
+    drives: dict[Drive, Score] = Field(default_factory=dict)
+    job: JobConfig | None = None
+    relationships: dict[str, Annotated[int, Field(strict=True, ge=-100, le=100)]] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def serialize_member(self, handler):
+        # Omission inherits the job, while explicit null means unemployed.
+        data = handler(self)
+        if "job" not in self.model_fields_set:
+            data.pop("job", None)
+        return data
 
 
 class WorldConfig(BaseModel):
     """User-facing creation contract compiled into deterministic bootstrap events."""
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=80)
     world_type: WorldType = "agrarian_town"
@@ -32,6 +75,8 @@ class WorldConfig(BaseModel):
     social_stability: int = Field(default=60, ge=0, le=100)
     conflicts: list[ConflictType] = Field(default_factory=list)
     seed: str = Field(default="worldos", min_length=1, max_length=120)
+    social_dilemmas: StrictBool = False
+    cast: list[CastMember] = Field(default_factory=list, max_length=200)
 
     @field_validator("name", "seed")
     @classmethod
@@ -45,6 +90,37 @@ class WorldConfig(BaseModel):
     @classmethod
     def unique_conflicts(cls, value: list[ConflictType]) -> list[ConflictType]:
         return list(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def validate_cast(self) -> Self:
+        if len(self.cast) > self.population:
+            raise ValueError("cast exceeds population")
+        names = {member.name for member in self.cast}
+        if len(names) != len(self.cast):
+            raise ValueError("cast names must be unique")
+        places = self.location_names()
+        for member in self.cast:
+            if member.location is not None and member.location not in places:
+                raise ValueError(f"unknown starting location for {member.name}: {member.location}")
+            for target in member.relationships:
+                if target == member.name or target not in names:
+                    raise ValueError(f"relationship must name another cast member: {target}")
+        return self
+
+    def location_names(self) -> list[str]:
+        names = list(TEMPLATES[self.world_type].location_names[: self.location_count])
+        while len(names) < self.location_count:
+            names.append(f"区域{len(names) + 1:02d}")
+        return names
+
+    def identity_payload(self) -> dict[str, Any]:
+        """Keep the original v4 identity for worlds without these opt-ins."""
+        data = self.model_dump(mode="json")
+        if not self.cast:
+            data.pop("cast")
+        if not self.social_dilemmas:
+            data.pop("social_dilemmas")
+        return data
 
 
 class WorldDescriptor(BaseModel):
@@ -113,13 +189,13 @@ def _slug(value: str) -> str:
 
 
 def make_world_id(config: WorldConfig) -> str:
-    fingerprint = hashlib.sha256(json.dumps(config.model_dump(mode="json"), ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:8]
+    fingerprint = hashlib.sha256(json.dumps(config.identity_payload(), ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:8]
     return f"{_slug(config.name)}-{fingerprint}"
 
 
 def bootstrap_identity(config: WorldConfig) -> str:
     """Stable experiment identity: same creation inputs produce the same bootstrap state."""
-    canonical = json.dumps(config.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    canonical = json.dumps(config.identity_payload(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -128,16 +204,49 @@ def _chinese_actor_name(index: int, seed: str) -> str:
     return f"{_SURNAMES[digest[0] % len(_SURNAMES)]}{_GIVEN_FIRST[digest[1] % len(_GIVEN_FIRST)]}{_GIVEN_SECOND[digest[2] % len(_GIVEN_SECOND)]}"
 
 
+def _apply_cast(config: WorldConfig, actor_ids: list[str], components: dict[str, dict[str, Any]]) -> None:
+    """Apply overrides after all seeded template draws, leaving other residents stable."""
+    named_ids = {member.name: actor_ids[i] for i, member in enumerate(config.cast)}
+    used_names = set(named_ids)
+    for index, actor_id in enumerate(actor_ids):
+        actor = components[actor_id]
+        identity = actor["identity"]
+        member = config.cast[index] if index < len(config.cast) else None
+        key = f"{config.seed}:{actor_id}"
+        actor["personality"] = MotivationEngine._profile(member.personality if member else {}, key)
+        actor["drives"] = MotivationEngine._drives(member.drives if member else {}, key)
+        identity["role"] = member.role if member else "background"
+        if member is None:
+            base = identity["name"]
+            suffix = 2
+            while identity["name"] in used_names:
+                identity["name"] = f"{base}·{suffix}"
+                suffix += 1
+            used_names.add(identity["name"])
+            continue
+        identity["name"] = member.name
+        if member.location is not None:
+            actor["position"]["location_id"] = member.location
+        if member.hunger is not None:
+            actor["survival"]["hunger"] = actor["needs"]["hunger"] = member.hunger
+        if member.food is not None:
+            actor["inventory"]["food"] = member.food
+        if member.wallet is not None:
+            actor["wallet"] = member.wallet
+        if member.job is not None:
+            actor["job"] = member.job.model_dump(mode="json")
+        elif "job" in member.model_fields_set:
+            actor.pop("job")
+        for name, relation in sorted(member.relationships.items()):
+            actor["relationships"][named_ids[name]] = relation
+
+
 def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None) -> list[NewEvent]:
     """Compile config into bootstrap events whose physical state is independent of catalog suffixes."""
     template = TEMPLATES[config.world_type]
     rng = _stable_rng(config.seed)
-    storage_world_id = world_id or make_world_id(config)
     experiment_id = bootstrap_identity(config)
-
-    location_names = list(template.location_names[: config.location_count])
-    while len(location_names) < config.location_count:
-        location_names.append(f"区域{len(location_names) + 1:02d}")
+    location_names = config.location_names()
 
     events: list[NewEvent] = [NewEvent(tick=0, phase="bootstrap", event_type="world.created", payload={"flags": {
         # world_id is intentionally a deterministic simulation identity. The catalog descriptor/database
@@ -146,6 +255,7 @@ def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None
         "era": config.era, "scenario_version": 4, "seed": config.seed, "bootstrap_identity": experiment_id,
         "resource_abundance": config.resource_abundance, "social_stability": config.social_stability,
         "initial_conflicts": list(config.conflicts), "locations": location_names,
+        **({"social_dilemmas": True} if config.social_dilemmas else {}),
     }})]
 
     for location_id in location_names:
@@ -184,6 +294,9 @@ def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None
             center = config.social_stability - 50
             relationships[other] = max(-50, min(50, center // 2 + rng.randint(-10, 10)))
         components_by_actor[actor_id]["relationships"] = relationships
+
+    if config.cast:
+        _apply_cast(config, actor_ids, components_by_actor)
 
     if "resource_scarcity" in config.conflicts and len(actor_ids) >= 2:
         seller, buyer = actor_ids[0], actor_ids[1]
