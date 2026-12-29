@@ -1,0 +1,87 @@
+"""Run a disposable town and read the ration story through one resident's eyes."""
+
+import argparse
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from worldos_core.inspector import WorldInspector
+from worldos_core.narrator import NarrativeEvent, NarratorReadAPI
+from worldos_core.runner import WorldRunner
+from worldos_core.world import replay_world
+from worldos_core.world_creator import WorldCatalog, WorldConfig
+
+
+def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
+    """Describe observed actions only. Never infer a motive from the end state."""
+    kind, p = event.event_type, event.payload
+    if kind == "social.confronted":
+        return f"{names[event.actor_id]}当面质问了{names[p['target_id']]}。"
+    if "promised_id" not in p or "giver_id" not in p:
+        return ""
+    giver, friend = names[p["giver_id"]], names[p["promised_id"]]
+    recipients = [names[key] for key in p["recipient_ids"]]
+    if kind == "social.food_promised":
+        return f"{giver}答应在第{p['due_tick']}回合分给{friend}一份粮。"
+    if kind == "social.promise_kept":
+        if len(recipients) > 1:
+            return f"{giver}有了足够的余粮，给{'和'.join(recipients)}各分了一份。"
+        return f"{giver}把约好的那份粮交到了{friend}手里。"
+    if kind == "social.promise_broken":
+        if recipients:
+            return f"{giver}却把那份粮给了更急需的{recipients[0]}。{friend}空等了一场。"
+        return f"{giver}得为自己留粮，没能兑现对{friend}的承诺。"
+    if kind == "social.promise_disputed":
+        return f"争执过后，{friend}仍没拿到答应给自己的那份粮。"
+    if kind == "social.promise_mediated":
+        return f"{names[event.actor_id]}拿出了自己的粮，分给{friend}一份。"
+    if kind == "social.promise_repaired":
+        return f"{giver}补上了欠{friend}的那份粮。"
+    if kind == "social.promise_forgiven":
+        return f"{friend}原谅了失约的{giver}。"
+    if kind == "social.promise_lapsed":
+        return f"{giver}和{friend}的分粮之约作罢。"
+    return ""
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="临时创建一座镇，按人物见闻读分粮故事。")
+    parser.add_argument("--config", type=Path, default=Path(__file__).with_suffix(".json"))
+    parser.add_argument("--actor", help="视角人物姓名，默认为第一位主角")
+    parser.add_argument("--ticks", type=int, default=5)
+    parser.add_argument("--trait", nargs=3, metavar=("姓名", "性格", "分值"))
+    args = parser.parse_args()
+    if args.ticks < 1:
+        parser.error("回合数须大于零")
+    data = json.loads(args.config.read_text(encoding="utf-8"))
+    if args.trait:
+        name, trait, value = args.trait
+        member = next((m for m in data.get("cast", []) if m["name"] == name), None)
+        if not member or not value.isdecimal():
+            parser.error("请指定人物表中的姓名和 0 到 100 的整数")
+        member.setdefault("personality", {})[trait] = int(value)
+    config = WorldConfig.model_validate(data)
+    viewpoint = args.actor or next((m.name for m in config.cast if m.role == "protagonist"), None)
+    with TemporaryDirectory() as root:
+        town = WorldCatalog(root).create(config)
+        with WorldRunner(town.database_path) as runner:
+            initial = replay_world(runner.store.read("main"))
+            names = {
+                key: actor.components["identity"]["name"]
+                for key, actor in initial.entities.items() if actor.kind == "character"
+            }
+            actor_id = next((key for key, name in names.items() if name == viewpoint), None)
+            if actor_id is None:
+                parser.error("请用 --actor 指定镇上居民的姓名")
+            runner.run(args.ticks)
+            view = NarratorReadAPI(WorldInspector(runner.store)).context(perspective_actor_id=actor_id)
+            print(f"《{config.name}》 · {viewpoint}所见 · 前{args.ticks}回合")
+            lines = [
+                f"第{e.tick}回合 [#{e.sequence}]  {line}"
+                for e in view.events if (line := describe(e, names))
+            ]
+            print("\n".join(lines) or "尚未目睹分粮之约或争执。")
+
+
+if __name__ == "__main__":
+    main()

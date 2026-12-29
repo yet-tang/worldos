@@ -65,3 +65,27 @@ def test_spontaneous_confrontation_is_not_charged_again(tmp_path):
         response = next(e for e in history if e.event_type == "social.promise_disputed")
         assert arguments[0].event_id in response.caused_by
         assert WorldInspector(runner.store).entity("人物-002").components["relationships"]["人物-001"] == -15
+
+
+def test_story_preview_follows_viewpoint_and_does_not_persist_overrides(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    def preview(*args):
+        return subprocess.run(
+            [sys.executable, str(EXAMPLE.with_suffix(".py")), *args],
+            cwd=tmp_path, check=True, capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONPATH": str(EXAMPLE.parents[1] / "src")},
+        ).stdout
+
+    text = preview("--actor", "陈渡", "--trait", "何婶", "generosity", "85")
+    assert "陈渡所见" in text and "何婶拿出了自己的粮" in text
+    assert text.count("当面质问") == 1
+    assert "沈砚所见" in preview()
+    config = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    config["cast"][3]["location"] = "农田"
+    path = tmp_path / "remote.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    assert "尚未目睹" in preview("--config", str(path), "--actor", "何婶", "--ticks", "1")
+    assert list(tmp_path.iterdir()) == [path]
