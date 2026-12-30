@@ -1,5 +1,7 @@
 # WorldOS v1
 
+[项目手册](docs/operations/project-management.md) · [设计决策](docs/adr/0001-emergent-world-and-delivery.md) · [里程碑](https://github.com/yet-tang/worldos/milestones) · [任务与验收](https://github.com/yet-tang/worldos/issues)
+
 WorldOS 是一个事件驱动、可回放、可分叉的 AI 世界模拟内核。世界先运行，叙事器只读取历史；小说、剧本、漫画和游戏剧情是同一条世界历史的不同投影。
 
 ## 当前能力

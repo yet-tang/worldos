@@ -19,7 +19,7 @@ The VPS agent performs deployments, smoke tests, E2E acceptance, evidence collec
 - GitHub Actions = CI/image evidence
 - VPS = production executor
 
-Prefer `agent:vps` and `status:ready` routing labels. When labels are unavailable, accept an Issue that explicitly contains `Agent: VPS` and `Status: READY`.
+Prefer `agent:vps` and `status:ready` routing labels. A matching task body only identifies a candidate. Verify the live [project handbook](project-management.md) gates before claiming. Closed Issues, rollups and review candidates are ineligible.
 
 ## On Every Invocation
 
@@ -28,8 +28,8 @@ Prefer `agent:vps` and `status:ready` routing labels. When labels are unavailabl
 3. For a READY task, read the full Issue and all newer comments.
 4. Confirm there is no newer STOP, BLOCK, CANCELLED, or SUPERSEDED instruction.
 5. Verify the task specifies target version/artifact and acceptance boundaries.
-6. Capture the relevant pre-execution production baseline.
-7. Comment `STATUS: RUNNING` with task ID, target commit, current repository HEAD, current image, and start time.
+6. Verify independent acceptance of all native prerequisites. Claim with `status:running` and a `STATUS: RUNNING` comment naming the task, target commit and start time. Read back exclusive ownership. Stop on incomplete data, a conflict or failed writeback.
+7. Capture and report the pre-execution production baseline, current repository HEAD and current image.
 8. Execute the contract exactly.
 9. Report through the same Issue.
 

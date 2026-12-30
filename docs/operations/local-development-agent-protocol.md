@@ -28,10 +28,7 @@ Preferred labels:
 - `agent:local-dev`
 - `status:ready`
 
-Fallback task body:
-
-- `Agent: LOCAL_DEV`
-- `Status: READY`
+Use task-body routing only to locate a candidate when labels are unavailable. Verify the live state and [project handbook](project-management.md) gates before claiming. A closed Issue, a rollup parent or a review candidate is never runnable.
 
 Before claiming a task:
 
@@ -40,6 +37,7 @@ Before claiming a task:
 3. Verify there is no newer STOP, CANCELLED, BLOCKED, or superseding instruction.
 4. Confirm the base branch/ref and scope.
 5. Confirm the Task Contract contains enough information to implement safely.
+6. Verify native prerequisites, independent completion evidence, and exclusive ownership. Pause if GitHub data is incomplete or cannot be updated.
 
 If material information is missing, do not guess. Comment:
 
@@ -61,7 +59,7 @@ Include:
 - local environment summary;
 - tests intended to run.
 
-If labels are writable, transition `status:ready` to the appropriate active status.
+Replace `status:ready` with `status:running`. Read back the claim, latest comments and labels before executing. Stop on a competing claim.
 
 Recommended local-dev lifecycle:
 
