@@ -93,7 +93,8 @@ function storyPartnershipChoice(p){
     upkeep:['我担心仓里的粮受潮。','I was concerned about spoilage.'],
     solidarity:['我想和对方一起担着。','I wanted to share the burden.']
   }[p.reason]?.[zh?0:1];
-  const request=p.request?(zh?`我想领 ${p.request} 份粮。`:`I asked for ${p.request} ration${p.request===1?'':'s'}.`):'';
+  const request=p.surplus?(zh?'我想从余粮中领回自己挣的一份。':'I asked to take an earned ration from our surplus.')
+    :p.request?(zh?`我想领 ${p.request} 份粮。`:`I asked for ${p.request} ration${p.request===1?'':'s'}.`):'';
   return [reason,decision,request,...storyWorkCosts(p)].filter(Boolean).join(' ');
 }
 function storyPartnershipAccount(type,p){

@@ -225,7 +225,8 @@ def test_earlier_closure_cannot_erase_later_cooperation_in_one_tick():
 
 def test_every_ration_and_day_of_labor_is_accounted_for(tmp_path):
     cfg = WorldConfig.model_validate(_data())
-    h = _run(tmp_path, cfg, 16)
+    # Follow the grain past the early successful visits into actual spoilage.
+    h = _run(tmp_path, cfg, 24)
     balances, active = {}, set()
     upkeep, lost = 0, 0
     for e in h:
@@ -242,6 +243,8 @@ def test_every_ration_and_day_of_labor_is_accounted_for(tmp_path):
             balances[key] = 2
         elif e.event_type == "partnership.settled":
             assert set(p["workers"]) <= set(e.subject_ids)
+            if p["workers"]:
+                assert not p["spoiled"]
             for k in p["workers"]:
                 assert not any(
                     r.tick == e.tick
@@ -314,6 +317,34 @@ def test_books_private_choices_personal_and_fork_restart_stable(tmp_path):
             ]
 
         assert decisions(h) == decisions(other)
+
+
+def test_earned_surplus_can_be_taken_before_it_spoils(tmp_path):
+    h = _run(tmp_path, WorldConfig.model_validate(_data()), 22)
+    prior = {}
+    draws = []
+    for e in h:
+        p = e.payload
+        if e.event_type == "entity.component_set" and p["component"] == "partnerships":
+            for book in p["value"]:
+                previous = prior.get(book["partnership_id"])
+                if previous and sum(book["labor"].values()) > sum(
+                    previous["labor"].values()
+                ):
+                    assert book["exposure"] == 0
+        if e.event_type == "partnership.choice" and p.get("surplus"):
+            last = prior[p["partnership_id"]]
+            assert last["labor"][e.actor_id] > last["drawn"][e.actor_id]
+            assert last["stock"] > 2 and p["request"] == 1
+            draws.append((e.actor_id, e.correlation_id))
+        if e.event_type == "partnership.settled":
+            prior[p["partnership_id"]] = p
+            assert "surplus" not in p
+            for member in p["members"]:
+                if (member, e.correlation_id) in draws:
+                    assert p["payouts"][member] == 1
+    assert draws
+    assert any(actor in (B, D) for actor, _ in draws)
 
 
 def test_an_actual_memory_can_change_the_decision_to_leave(tmp_path):

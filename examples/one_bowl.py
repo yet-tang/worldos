@@ -96,6 +96,8 @@ def partnership_record(
         }[p["action"]]
         reason = PARTNERSHIP_REASONS.get(p["reason"])
         request = f"，想领{p['request']}份粮" if p["request"] else ""
+        if p.get("surplus"):
+            request = "，想从余粮中领回自己挣的一份"
         return (
             f"{names[viewer_id]}{reason + '，' if reason else ''}{decision}{request}。"
             + work_cost(p)

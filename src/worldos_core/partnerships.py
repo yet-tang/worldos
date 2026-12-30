@@ -21,6 +21,7 @@ class Plan:
     reason: str
     request: int = 0
     consent: bool = False
+    surplus: bool = False
 
 
 @dataclass
@@ -173,12 +174,30 @@ def _plan(
         return Plan("leave", "imbalance" if burden > 0 else "distrust")
 
     request = min(2, need) if (net <= 1 or aim == "security") else min(1, need)
+    at_risk = (account["exposure"] + account["stock"]) // STORAGE_LIFE
+    # Even with a full pantry, a worker may prefer taking their earnings
+    # home to risking the surplus. Preserve the founding reserve and never
+    # claim more optional servings than the owner's own labor can justify.
+    surplus = False
+    if (
+        not need
+        and at_risk
+        and account["stock"] - at_risk >= 4
+        and labor[owner] > drawn[owner]
+    ):
+        claim = drives["wealth"] + drives["security"] + traits["assertiveness"]
+        caution = 50 + traits["generosity"] + max(0, tie) // 2
+        if aim in {"care", "belonging"}:
+            caution += 20
+        if claim + 10 * min(2, max(0, burden)) > caution:
+            request = 1
+            surplus = True
     sympathy = traits["generosity"] + tie // 2 + 20 * min(2, max(0, past.favors))
     if aim == "care":
         sympathy += 24
     consent = sympathy >= 43 + (14 if net <= 1 else 0) + 6 * max(0, burden) + hurt
     if not can_work:
-        return Plan("rest", "fatigue", request, consent)
+        return Plan("rest", "fatigue", request, consent, surplus)
 
     # Income from one's normal trade or a competing local shift has a real cost.
     outside = alternative.get("quantity", 0) * (
@@ -201,11 +220,14 @@ def _plan(
     )
     if not need and account["stock"] >= reserve and aim == "discovery" and tie < 15:
         return Plan("leave", "independence")
-    at_risk = (account["exposure"] + account["stock"]) // STORAGE_LIFE
     protection = at_risk * (6 + drives["security"] // 9)
     if modifier <= -1 or commitment + protection < outside:
         return Plan(
-            "outside", "alternative" if outside else "reserve", request, consent
+            "outside",
+            "alternative" if outside else "reserve",
+            request,
+            consent,
+            surplus,
         )
     if commitment < outside:
         reason = "upkeep"
@@ -217,7 +239,7 @@ def _plan(
         reason = "care"
     else:
         reason = "solidarity"
-    return Plan("work", reason, request, consent)
+    return Plan("work", reason, request, consent, surplus)
 
 
 def _event(context, kind, book, data, owner=None):
@@ -242,6 +264,8 @@ def _choice(context, account, owner, other, plan, cost=0, production=None):
         "request": plan.request,
         "fatigue_cost": cost,
     }
+    if plan.surplus:
+        info["surplus"] = True
     if production:
         info["forgone"] = {k: production[k] for k in ("resource", "quantity")}
     return _event(context, "choice", account, info, owner)
@@ -278,7 +302,11 @@ def _settle(context, staged, book, plans, production, modifier, busy, events):
     members = book["members"]
     workers = [key for key in members if plans[key].action == "work"]
     spoiled = 0
-    if not workers:
+    if workers:
+        # Drying the grain resolves the risk that prompted the visit.
+        # Otherwise yesterday's damp stock prompts the very same claim forever.
+        book["exposure"] = 0
+    else:
         spoiled, book["exposure"] = divmod(
             book["exposure"] + book["stock"], STORAGE_LIFE
         )
