@@ -56,6 +56,10 @@ It does **not** autonomously modify WorldOS source code when acceptance exposes 
 
 ## GitHub as the Agent Control Plane
 
+Read the [project handbook](docs/operations/project-management.md) when resuming, routing or accepting work. Use milestones for stages and native sub-issues for ownership. A prerequisite belongs in the dependent Issue's **Blocked by** list. Check both directions live. Parent Issues only aggregate work.
+
+Before dispatch, verify the Issue is open, exclusively claimed after readback, and every prerequisite is closed as completed with independent acceptance evidence for the applicable revision. A review candidate can still have unmet prerequisites. Reopen affected downstream work when evidence expires. Stop dispatch on incomplete GitHub reads or failed writeback.
+
 Use GitHub as the durable communication channel between agents:
 
 - **Issue** = Task Contract
@@ -92,6 +96,8 @@ Canonical terminal/general states:
 - `FAILED`
 - `PASSED`
 - `CANCELLED`
+
+The project also uses `PLANNED`, `ACCEPTANCE` and `ESCALATED` for work awaiting scheduling, independent acceptance or a decision. None is eligible for dispatch.
 
 Local-development handoff may additionally use:
 
