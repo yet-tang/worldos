@@ -92,6 +92,7 @@ class WorldConfig(BaseModel):
     seed: str = Field(default="worldos", min_length=1, max_length=120)
     social_dilemmas: StrictBool = False
     character_lives: StrictBool = False
+    inner_conflicts: StrictBool = False
     cast: list[CastMember] = Field(default_factory=list, max_length=200)
 
     @field_validator("name", "seed")
@@ -109,6 +110,8 @@ class WorldConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_cast(self) -> Self:
+        if self.inner_conflicts and not self.character_lives:
+            raise ValueError("inner_conflicts requires character_lives")
         if len(self.cast) > self.population:
             raise ValueError("cast exceeds population")
         names = {member.name for member in self.cast}
@@ -142,6 +145,8 @@ class WorldConfig(BaseModel):
             data.pop("social_dilemmas")
         if not self.character_lives:
             data.pop("character_lives")
+        if not self.inner_conflicts:
+            data.pop("inner_conflicts")
         return data
 
 
@@ -283,6 +288,7 @@ def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None
         "initial_conflicts": list(config.conflicts), "locations": location_names,
         **({"social_dilemmas": True} if config.social_dilemmas else {}),
         **({"character_lives": True} if config.character_lives else {}),
+        **({"inner_conflicts": True} if config.inner_conflicts else {}),
     }})]
 
     for location_id in location_names:

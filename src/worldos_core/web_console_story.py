@@ -28,7 +28,7 @@ for(const key of STORY_RATIONS.keys()) STORY_SOCIAL_FACTS.add(key);
 // shared activity, or repeat them in memory and belief lists.
 const STORY_PRIVATE_FACTS=new Set([
   'life.adopted','life.progressed','life.reconsidered','life.fulfilled',
-  'confidence.formed','confidence.shared','bond.changed'
+  'confidence.formed','confidence.shared','bond.changed','choice.weighed','choice.reflected'
 ]);
 for(const kind of STORY_PRIVATE_FACTS) UI_TECHNICAL_FACTS.add(kind);
 function storyPrivateEvent(e){
@@ -36,6 +36,67 @@ function storyPrivateEvent(e){
   return STORY_PRIVATE_FACTS.has(e.event_type)||STORY_PRIVATE_FACTS.has(p.fact_type)
     ||STORY_PRIVATE_FACTS.has(p.content?.fact_type)
     ||(e.event_type==='entity.component_set'&&['secrets','aspiration','initial_life_goal'].includes(p.component));
+}
+function storyOption(option){
+  const other=actorLabel(option.target_id)||(lang==='zh'?'邻居':'a neighbor');
+  const place=placeLabel(option.location_id)||(lang==='zh'?'别处':'another place');
+  return {
+    reciprocity:[`把欠${other}的那份还上`,`repay ${other}`],
+    security:[`向${other}借粮`,`ask ${other} for food`],
+    care:[`分点粮给${other}`,`give ${other} some food`],
+    belonging:[`找${other}聊聊`,`talk to ${other}`],
+    status:[`找${other}理论`,`confront ${other}`],
+    curiosity:[`去${place}看看`,`visit ${place}`]
+  }[option.motivation]?.[lang==='zh'?0:1]||'';
+}
+function storyConsequence(key,p){
+  const zh=lang==='zh';
+  const other=actorLabel((key==='missed_deadline'?p.alternative:p.chosen).target_id)||(zh?'对方':'my neighbor');
+  return {
+    first_visit:[`我头一回到了${placeLabel(p.chosen.location_id)}。`,`I visited ${placeLabel(p.chosen.location_id)} for the first time.`],
+    entrusted:[`${other}向我说了心里话。`,`${other} confided in me.`],
+    missed_deadline:[`我没能按时还上欠${other}的那份。`,`I missed the deadline to repay ${other}.`],
+    aid_repaid:[`${other}还了这份人情。`,`${other} returned the favor.`],
+    aid_unreturned:[`到了期限，${other}还没还这份人情。`,`${other} did not return the favor by the deadline.`],
+    request_rejected:[`${other}拒绝了我的借粮请求。`,`${other} refused my request for food.`],
+    debt_honored:[`这笔欠账，我按时还给了${other}。`,`I repaid ${other} on time.`]
+  }[key]?.[zh?0:1];
+}
+function storyChoices(choices,turn){
+  const zh=lang==='zh', rows=[];
+  // A choice can have several consequences. Link by the decision itself, never
+  // by proximity in the activity feed or through another person's knowledge.
+  for(const entry of [...choices.values()].reverse()){
+    if(!entry.decision) continue;
+    const {tick,p}=entry.decision;
+    const chosen=storyOption(p.chosen), alternative=storyOption(p.alternative);
+    if(!chosen||!alternative) continue;
+    let body=`<span class="tag">${esc(turn(tick))}</span> <strong>${zh?'我决定先':'I decided to '}${esc(chosen)}${zh?'。':'.'}</strong>`;
+    body+=`<div>${zh?'当时我也想':'I also wanted to '}${esc(alternative)}${zh?'。':'.'}</div>`;
+    if(p.lesson){
+      const prior=choices.get(p.lesson.choice_id)?.decision;
+      const motive=zh&&p.lesson.motivation==='reciprocity'?'守信':storyMotivationLabel(p.lesson.motivation);
+      const when=p.lesson.tick;
+      if(prior&&prior.tick<=when&&when<tick&&motive){
+        const memory=storyConsequence(p.lesson.reason,prior.p)||'';
+        const recalled=zh?`想起${turn(when)}，${memory}这次我更看重${motive}。`:`Remembering ${turn(when)} · ${memory} I gave more weight to ${motive}.`;
+        body+=`<div class="hint">${esc(recalled)}</div>`;
+        if(p.lesson.changed) body+=`<div>${zh?'这段经历让我改了主意。':'That memory changed my decision.'}</div>`;
+      }
+    }
+    for(const reflection of entry.reflections){
+      const {reason:key,feeling}=reflection.p;
+      const reason=storyConsequence(key,p);
+      if(!reason) continue;
+      const feelingText=feeling==='regret'?(zh?'有些后悔':'Regret'):(zh?'更加坚定':'Renewed resolve');
+      body+=`<div class="knowledge-copy"><span class="tag">${esc(turn(reflection.tick))}</span> ${feelingText} · ${esc(reason)}</div>`;
+    }
+    rows.push(`<div class="item">${body}</div>`);
+  }
+  if(!rows.length) return '';
+  const limit=3;
+  const earlier=rows.length>limit?`<details><summary>${zh?'更早的取舍':'Earlier choices'} · ${rows.length-limit}</summary><div class="item-list">${rows.slice(limit).join('')}</div></details>`:'';
+  return `<div class="section-title">${zh?'两难与取舍':'Difficult choices'}</div><div class="item-list">${rows.slice(0,limit).join('')}</div>${earlier}`;
 }
 function storyLifeSection(a){
   // Only use this resident's own observations. A listener may know a secret
@@ -51,12 +112,19 @@ function storyLifeSection(a){
     standing:['守信立足','Keep commitments']
   }[k]?.[zh?0:1]||k);
   const turn=n=>zh?`第 ${n} 回合`:`Turn ${n}`;
-  const changes=[], secrets=[];
+  const changes=[], secrets=[], choices=new Map();
   for(const o of a.observations||[]){
     if(o.observer_id!==id||!STORY_PRIVATE_FACTS.has(o.fact_type)) continue;
     const {type,actorId,payload:p}=uiFactEnvelope(o.data,o.fact_type);
     let line='';
-    if(type==='confidence.formed'&&actorId===id&&p.owner_id===id){
+    if(actorId===id&&(type==='choice.weighed'||type==='choice.reflected')&&p.choice_id){
+      const entry=choices.get(p.choice_id)||{reflections:[]};
+      if(type==='choice.weighed'&&p.chosen&&p.alternative) entry.decision={tick:o.tick,p};
+      if(type==='choice.reflected') entry.reflections.push({tick:o.tick,p});
+      // Show the latest reflection even when the original choice is much older.
+      choices.delete(p.choice_id);
+      choices.set(p.choice_id,entry);
+    }else if(type==='confidence.formed'&&actorId===id&&p.owner_id===id){
       line=zh?'自己的秘密':'Personal secret';
     }else if(type==='confidence.shared'&&actorId&&p.target_id){
       if(actorId===id) line=zh?`向${actorLabel(p.target_id)}倾诉`:`Confided in ${actorLabel(p.target_id)}`;
@@ -89,6 +157,7 @@ function storyLifeSection(a){
     const state=done?(zh?'已达成':'Achieved'):(zh?'进行中':'In progress');
     html+=`<div class="section-title">${zh?'人生目标':'Life goal'}</div><div class="item"><div class="knowledge-meta"><strong>${esc(title(goal.kind))}</strong><span class="tag">${state}</span></div>${esc(goal.progress)} / ${esc(goal.target)}</div>`;
   }
+  html+=storyChoices(choices,turn);
   if(changes.length) html+=`<div class="section-title">${zh?'近来的转变':'Recent changes'}</div><div class="item-list">${changes.slice(-4).reverse().join('')}</div>`;
   if(secrets.length) html+=`<details><summary>${zh?'秘密与倾诉':'In confidence'} · ${secrets.length}</summary><div class="item-list">${secrets.reverse().join('')}</div></details>`;
   return html;

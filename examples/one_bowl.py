@@ -1,4 +1,4 @@
-"""Run a disposable town and read the ration story through one resident's eyes."""
+"""Run a disposable town and read its history through one resident's eyes."""
 
 import argparse
 import json
@@ -20,10 +20,40 @@ GOALS = {
 }
 
 
+def option(item: dict, names: dict[str, str]) -> str:
+    other = names.get(item.get("target_id"), "对方")
+    return {
+        "security": f"向{other}借粮",
+        "reciprocity": f"还{other}的人情",
+        "care": f"分粮给{other}",
+        "curiosity": f"去{item.get('location_id')}看看",
+        "belonging": f"找{other}聊聊",
+        "status": f"找{other}理论",
+    }[item["motivation"]]
+
+
 def personal(event: NarrativeEvent, names: dict[str, str]) -> str:
     """Called only on events already visible to the selected resident."""
     kind, p = event.event_type, event.payload
     actor = names.get(event.actor_id)
+    if kind == "choice.weighed":
+        line = f"{actor}也想{option(p['alternative'], names)}，最终选择{option(p['chosen'], names)}。"
+        if lesson := p.get("lesson"):
+            change = "改变了这次决定" if lesson["changed"] else "让这个念头更坚定了"
+            line += f"第{lesson['tick']}回合的经历{change}。"
+        return line
+    if kind == "choice.reflected":
+        reason = {
+            "first_visit": "第一次到了没去过的地方",
+            "entrusted": "听到了对方的心事",
+            "request_rejected": "借粮遭拒",
+            "missed_deadline": "没能按期偿还",
+            "debt_honored": "如期还清了这笔债",
+            "aid_repaid": "那份人情得到了回报",
+            "aid_unreturned": "到期也没等到回报",
+        }[p["reason"]]
+        response = "有些后悔" if p["feeling"] == "regret" else "仍然认同自己的选择"
+        return f"{reason}。想起第{p['choice_tick']}回合的决定，{actor}{response}。"
     if kind == "entity.moved" and actor:
         return f"{actor}去了{p['to_location_id']}。"
     if kind == "social.interacted":
@@ -59,7 +89,11 @@ def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
     kind, p = event.event_type, event.payload
     if kind == "social.confronted":
         return f"{names[event.actor_id]}当面质问了{names[p['target_id']]}。"
-    if kind == "obligation.created" and p["kind"] == "resource_debt" and p["resource"] == "food":
+    if (
+        kind == "obligation.created"
+        and p["kind"] == "resource_debt"
+        and p["resource"] == "food"
+    ):
         return f"{names[p['debtor_id']]}欠了{names[p['creditor_id']]}{p['quantity']}份粮，第{p['due_tick']}回合到期。"
     if (
         kind in {"social.request_resolved", "social.repaid", "social.helped"}
@@ -101,8 +135,17 @@ def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="临时创建一座镇，按人物见闻读故事。")
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_suffix(".json"))
-    parser.add_argument("--lives", action="store_true", help="为这次临时模拟开启人物人生")
+    parser.add_argument(
+        "--config", type=Path, default=Path(__file__).with_suffix(".json")
+    )
+    parser.add_argument(
+        "--lives", action="store_true", help="为这次临时模拟开启人物人生"
+    )
+    parser.add_argument(
+        "--inner-conflicts",
+        action=argparse.BooleanOptionalAction,
+        help="为这次临时模拟开启或关闭内心冲突，开启时同时启用人物人生",
+    )
     parser.add_argument("--actor", help="视角人物姓名，默认为第一位主角")
     parser.add_argument("--ticks", type=int, default=5)
     parser.add_argument("--trait", nargs=3, metavar=("姓名", "性格", "分值"))
@@ -110,8 +153,10 @@ def main() -> None:
     if args.ticks < 1:
         parser.error("回合数须大于零")
     data = json.loads(args.config.read_text(encoding="utf-8"))
-    if args.lives:
+    if args.lives or args.inner_conflicts:
         data["character_lives"] = True
+    if args.inner_conflicts is not None:
+        data["inner_conflicts"] = args.inner_conflicts
     if args.trait:
         name, trait, value = args.trait
         member = next((m for m in data.get("cast", []) if m["name"] == name), None)
@@ -119,7 +164,9 @@ def main() -> None:
             parser.error("请指定人物表中的姓名和 0 到 100 的整数")
         member.setdefault("personality", {})[trait] = int(value)
     config = WorldConfig.model_validate(data)
-    viewpoint = args.actor or next((m.name for m in config.cast if m.role == "protagonist"), None)
+    viewpoint = args.actor or next(
+        (m.name for m in config.cast if m.role == "protagonist"), None
+    )
     with TemporaryDirectory() as root:
         town = WorldCatalog(root).create(config)
         with WorldRunner(town.database_path) as runner:
@@ -129,17 +176,29 @@ def main() -> None:
                 for key, actor in initial.entities.items()
                 if actor.kind == "character"
             }
-            actor_id = next((key for key, name in names.items() if name == viewpoint), None)
+            actor_id = next(
+                (key for key, name in names.items() if name == viewpoint), None
+            )
             if actor_id is None:
                 parser.error("请用 --actor 指定镇上居民的姓名")
             runner.run(args.ticks)
-            view = NarratorReadAPI(WorldInspector(runner.store)).context(perspective_actor_id=actor_id)
+            view = NarratorReadAPI(WorldInspector(runner.store)).context(
+                perspective_actor_id=actor_id
+            )
             print(f"《{config.name}》 · {viewpoint}所见 · 前{args.ticks}回合")
             lines = []
             for e in view.events:
                 line = describe(e, names)
                 if not line and config.character_lives:
                     line = personal(e, names)
+                if (
+                    config.inner_conflicts
+                    and e.event_type == "eat.resolved"
+                    and e.payload["resource"] == "food"
+                ):
+                    line = f"{names[e.actor_id]}吃了{e.payload['quantity']}份粮。"
+                if config.inner_conflicts and e.event_type == "obligation.defaulted":
+                    line = f"{names[e.actor_id]}没能按时偿还欠{names[e.payload['creditor_id']]}的人情。"
                 if line:
                     lines.append(f"第{e.tick}回合 [#{e.sequence}]  {line}")
             print("\n".join(lines) or "尚未目睹分粮之约或争执。")
