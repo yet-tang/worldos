@@ -7,6 +7,7 @@ from typing import Any
 from .conflict_propensity import conflict_propensity
 from .events import NewEvent
 from .modules import BaseWorldModule, ModuleContext
+from .partnerships import manage_partnerships
 from .work import allocate_work
 
 
@@ -29,6 +30,7 @@ class SurvivalEconomyModule(BaseWorldModule):
         health_events: list[NewEvent] = []
         resource_modifiers = self._active_resource_shocks(context)
         sites = context.world.flags.get("work_sites") is True and context.world.flags.get("character_lives") is True
+        partners = context.world.flags.get("partnerships") is True and context.world.flags.get("character_lives") is True
         eligible: set[str] = set()
         production: dict[str, dict[str, Any]] = {}
 
@@ -79,13 +81,19 @@ class SurvivalEconomyModule(BaseWorldModule):
                     "resource": resource, "quantity": quantity, "base_quantity": base_quantity,
                     "stimulus_modifier": modifier, "exact_quantity": exact_quantity, "production_carry": carry[resource],
                 }
-                if not sites:
+                if not sites and not partners:
                     # Preserve the historical event order when the feature is off.
                     audit.append(self._audit(context.tick, "resource.produced", actor_id, production[actor_id]))
 
         busy = set()
+        if partners:
+            busy, accounts = manage_partnerships(
+                context, staged, eligible, production, resource_modifiers.get("food", 0.0)
+            )
+            audit.extend(accounts)
         if sites:
-            busy, settlement = allocate_work(context, staged, eligible, production)
+            applicants, settlement = allocate_work(context, staged, eligible - busy, production)
+            busy.update(applicants)
             audit.extend(settlement)
         for actor_id, output in production.items():
             if actor_id in busy:
@@ -95,7 +103,7 @@ class SurvivalEconomyModule(BaseWorldModule):
             components.setdefault("production_carry", {})[resource] = output["production_carry"]
             inventory = components.setdefault("inventory", {})
             inventory[resource] = int(inventory.get(resource, 0)) + output["quantity"]
-            if sites:
+            if sites or partners:
                 audit.append(self._audit(context.tick, "resource.produced", actor_id, output))
 
         self._update_food_security(context, staged, audit)

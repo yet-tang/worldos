@@ -7,7 +7,7 @@ from copy import deepcopy
 from typing import Literal
 
 from .events import Event, NewEvent
-from .social import SocialProjection
+from .social import SocialProjection, partnership_experience
 from .world import EntityProjection, WorldProjection
 
 LifeGoal = Literal["security", "belonging", "care", "discovery", "standing"]
@@ -79,6 +79,21 @@ def _learn(state: dict, owner: str, event: Event) -> bool:
         add("belonging", 12)
         if not self_action and p["kind"] in {"debt", "default", "hardship"}:
             add("care", 15)
+    elif kind == "partnership.settled":
+        result = partnership_experience(event, owner)
+        if not result:
+            return False
+        if result.joint_harvest:
+            add("belonging", 4)
+        if result.received:
+            add("belonging", 7)
+        if result.helped:
+            state["gifts"] += 1
+            add("care", 7)
+        if result.denied:
+            add("security", 8 * result.denied)
+        if result.carried:
+            add("standing", 4 * result.carried)
     elif kind == "work.awarded":
         if owner in p["workers"] and len(p["workers"]) > 1:
             add("belonging", 6)
@@ -138,6 +153,9 @@ def _progress_evidence(kind: str, owner: str, event: Event, social: SocialProjec
             "obligation.defaulted",
             "bond.changed",
         }
+    if kind == "care" and t == "partnership.settled":
+        result = partnership_experience(event, owner)
+        return bool(result and result.helped)
     if event.actor_id != owner:
         return False
     if kind == "care":
@@ -164,6 +182,7 @@ def derive_aspirations(
     for event in events:
         if event.event_type.startswith(("confidence.", "social.", "obligation.", "bond.")) or (
             event.event_type in {"entity.moved", "work.awarded"}
+            or (event.event_type == "partnership.settled" and world.flags.get("partnerships") is True)
             or (
                 event.event_type == "entity.component_set" and event.payload["component"] == "inventory"
             )

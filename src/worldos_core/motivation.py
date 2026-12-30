@@ -441,8 +441,12 @@ class MotivationEngine:
             if not isinstance(data, dict) or not isinstance(data.get("payload"), dict):
                 continue
             payload = data["payload"]
-            if (fact == "bond.changed" and payload.get("reason") == "work.awarded"
-                    and payload.get("other_id") == other and payload.get("grievance_delta", 0) > 0):
+            if (
+                fact == "bond.changed"
+                and payload.get("reason") in {"work.awarded", "partnership.settled"}
+                and payload.get("other_id") == other
+                and payload.get("grievance_delta", 0) > 0
+            ):
                 grievance = max(grievance, record.tick)
             if payload.get("promised_id") == owner and payload.get("giver_id") == other:
                 if fact == "social.promise_broken":

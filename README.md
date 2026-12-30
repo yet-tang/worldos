@@ -4,6 +4,8 @@ WorldOS 是一个事件驱动、可回放、可分叉的 AI 世界模拟内核�
 
 ## 从世界历史到小说
 
+[《沙洲 · 一升米》](examples/shared_granary.md)里，韩若远连干三回，每回多领一份粮的请求都被拒绝。两人散伙之后，竟然都想找方明远。切换人物视角，看看旧账和新账各自记了什么。[开局](examples/shared_granary.json) · [合伙经营与共同粮仓](docs/partnerships.md)
+
 [《下河埠 · 两个清月》](examples/two_moons.md)里，两个同名的背景人物争一班抢收的活。温清月连着落选三次，接到活以后才找沈清月理论。改动两人的交情，她们又能搭伙平分工钱。[试跑这座镇](examples/two_moons.json) · [短工、代价与人情](docs/work-sites.md)
 
 [《旧埠 · 先还哪一笔》](examples/old_ferry.md)里，程雁手里只剩一份粮。她可以还给债主，也可以再向他借一份。两条历史从一次失约后的不同感受开始分开。也可以从[《汀》](docs/inner-conflict.md)开始，不填人物表，看背景人物如何记住自己的选择。

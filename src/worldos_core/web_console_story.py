@@ -29,14 +29,16 @@ STORY_SOCIAL_FACTS.add('work.awarded');
 // shared activity, or repeat them in memory and belief lists.
 const STORY_PRIVATE_FACTS=new Set([
   'life.adopted','life.progressed','life.reconsidered','life.fulfilled',
-  'confidence.formed','confidence.shared','bond.changed','choice.weighed','choice.reflected','work.choice'
+  'confidence.formed','confidence.shared','bond.changed','choice.weighed','choice.reflected','work.choice',
+  'partnership.choice','partnership.formed','partnership.settled','partnership.dissolved'
 ]);
 for(const kind of STORY_PRIVATE_FACTS) UI_TECHNICAL_FACTS.add(kind);
 function storyPrivateEvent(e){
   const p=e.payload||{};
   return STORY_PRIVATE_FACTS.has(e.event_type)||STORY_PRIVATE_FACTS.has(p.fact_type)
     ||STORY_PRIVATE_FACTS.has(p.content?.fact_type)
-    ||(e.event_type==='entity.component_set'&&['secrets','aspiration','initial_life_goal'].includes(p.component));
+    ||(['entity.component_set','entity.component_removed'].includes(e.event_type)
+      &&['secrets','aspiration','initial_life_goal','partnerships','partnership_estates'].includes(p.component));
 }
 function storyWorkChoice(p){
   const zh=lang==='zh', other=actorLabel(p.target_id)||(zh?'别人':'another resident');
@@ -55,13 +57,90 @@ function storyWorkChoice(p){
     grievance:['我还记着那笔旧怨。','I still held a grudge.'],
     setback:['我记得上次落空的经历。','I remembered missing out before.']
   }[p.reason]?.[zh?0:1];
-  const cost=[];
+  return [reason,plan,...storyWorkCosts(p)].filter(Boolean).join(' ');
+}
+function storyWorkCosts(p){
+  const zh=lang==='zh', cost=[];
   if(p.fatigue_cost) cost.push((zh?'疲劳 +':'Fatigue +')+p.fatigue_cost);
   if(p.forgone?.quantity>0){
     const resource=resourceLabel(p.forgone.resource);
     cost.push(zh?`本行少产 ${p.forgone.quantity} 份${resource}`:`Gave up ${p.forgone.quantity} ${resource} from my usual work`);
   }
-  return [reason,plan,...cost].filter(Boolean).join(' ');
+  return cost;
+}
+function storyPartnershipChoice(p){
+  const zh=lang==='zh', other=actorLabel(p.target_id);
+  const decision={
+    invest:[`我愿意出一份粮和${other}合伙。`,`I was willing to put in one ration and partner with ${other}.`],
+    work:['我打算去合种的地里干活。','I planned to work our shared plot.'],
+    outside:['我打算另做别的活。','I planned to work elsewhere.'],
+    rest:['我想歇一歇。','I wanted to rest.'],
+    leave:['我想散伙。','I wanted to end the partnership.']
+  }[p.action]?.[zh?0:1];
+  const reason={
+    trust:['我信得过对方。','I trusted them.'],
+    cooperation:['我记得以前一起干活的经历。','I remembered working together.'],
+    need:['我想补些口粮。','I wanted to replenish my supplies.'],
+    reserve:['我想多留点余粮。','I wanted to save some food.'],
+    care:['我想照应对方。','I wanted to help them.'],
+    reciprocity:['我还记着以前的人情。','I remembered a past favor.'],
+    fatigue:['我眼下体力不支。','I lacked the strength to work.'],
+    alternative:['我看中了别的活计。','I saw another opportunity.'],
+    distance:['我不在合伙的地方。','I was away from our plot.'],
+    imbalance:['我觉得付出和所得不相称。','I felt our contributions and shares were out of balance.'],
+    distrust:['我信不过对方。','I did not trust them.'],
+    independence:['我想自己做主。','I wanted independence.'],
+    upkeep:['我担心仓里的粮受潮。','I was concerned about spoilage.'],
+    solidarity:['我想和对方一起担着。','I wanted to share the burden.']
+  }[p.reason]?.[zh?0:1];
+  const request=p.surplus?(zh?'我想从余粮中领回自己挣的一份。':'I asked to take an earned ration from our surplus.')
+    :p.request?(zh?`我想领 ${p.request} 份粮。`:`I asked for ${p.request} ration${p.request===1?'':'s'}.`):'';
+  return [reason,decision,request,...storyWorkCosts(p)].filter(Boolean).join(' ');
+}
+function storyPartnershipAccount(type,p){
+  const zh=lang==='zh', pair=ids=>ids.map(actorLabel).join(zh?'和':' and ');
+  const stock=zh?`共存 ${p.stock} 份粮`:`Shared stock · ${p.stock} rations`;
+  if(type==='partnership.formed') return [
+    zh?'两人合伙，各出一份粮。':'We formed a partnership and put in one ration each.',stock
+  ];
+  if(type==='partnership.dissolved'){
+    const who=pair(p.initiators);
+    return [
+      who?(zh?`${who}提出散伙。`:`${who} proposed closing the partnership.`):'',
+      zh?'合伙结束。':'The partnership ended.',
+      ...p.members.map(k=>zh?`${actorLabel(k)}分得 ${p.payouts[k]} 份粮`:`${actorLabel(k)} · final share ${p.payouts[k]}`),
+      stock
+    ].filter(Boolean);
+  }
+  const workers=pair(p.workers)||(zh?'无人':'Nobody');
+  const lines=[zh?`${workers}出力，收成 ${p.harvest} 份粮。`:`${workers} worked. Harvest · ${p.harvest} rations`];
+  if(p.spoiled) lines.push(zh?`无人照看，损耗 ${p.spoiled} 份粮。`:`Spoilage while unattended · ${p.spoiled} rations`);
+  for(const id of p.members){
+    const name=actorLabel(id), wanted=p.requests[id], got=p.payouts[id];
+    let entry=zh?`${name}想领 ${wanted} 份，实领 ${got} 份`:`${name} · requested ${wanted}, received ${got}`;
+    if(p.refused.includes(id)) entry+=zh?'，多领一份未获同意':' · extra ration declined';
+    else if(p.supported.includes(id)) entry+=zh?'，对方同意多领一份':' · extra ration approved';
+    if(wanted||got) lines.push(entry);
+  }
+  lines.push(stock);
+  for(const id of p.members){
+    lines.push(zh?`${actorLabel(id)}累计出力 ${p.labor[id]} 回，领粮 ${p.drawn[id]} 份`:`${actorLabel(id)} · total turns worked ${p.labor[id]}, rations drawn ${p.drawn[id]}`);
+  }
+  return lines;
+}
+function storyPartnershipBooks(books,id,turn){
+  if(!books.size) return '';
+  const zh=lang==='zh';
+  const rows=[...books.values()].sort((a,b)=>b.tick-a.tick).map(({tick,choice,account,type})=>{
+    const p=account||choice;
+    const other=actorLabel(p.members.find(k=>k!==id));
+    let body=`<span class="tag">${esc(turn(tick))}</span> <strong>${esc(other)} · ${esc(placeLabel(p.location_id))}</strong>`;
+    if(choice) body+=`<div class="knowledge-copy">${esc(storyPartnershipChoice(choice))}</div>`;
+    if(account) body+=storyPartnershipAccount(type,account).map(line=>`<div>${esc(line)}</div>`).join('');
+    return `<div class="item">${body}</div>`;
+  });
+  const earlier=rows.length>3?`<details><summary>${zh?'更早的合伙记录':'Earlier partnership records'} · ${rows.length-3}</summary><div class="item-list">${rows.slice(3).join('')}</div></details>`:'';
+  return `<div class="section-title">${zh?'合伙 · 两人的账':'Partnership · Shared account'}</div><div class="item-list">${rows.slice(0,3).join('')}</div>${earlier}`;
 }
 function storyWorkAward(p){
   const zh=lang==='zh', workers=p.workers||[], each=p.pay/workers.length;
@@ -171,12 +250,20 @@ function storyLifeSection(a){
     standing:['守信立足','Keep commitments']
   }[k]?.[zh?0:1]||k);
   const turn=n=>zh?`第 ${n} 回合`:`Turn ${n}`;
-  const changes=[], secrets=[], choices=new Map(), work=[], awards=new Map();
+  const changes=[], secrets=[], choices=new Map(), work=[], awards=new Map(), books=new Map();
   for(const o of a.observations||[]){
     if(o.observer_id!==id||(!STORY_PRIVATE_FACTS.has(o.fact_type)&&o.fact_type!=='work.awarded')) continue;
     const {type,actorId,payload:p}=uiFactEnvelope(o.data,o.fact_type);
     let line='';
-    if(actorId===id&&type==='work.choice'){
+    if(type.startsWith('partnership.')){
+      if(!p.members?.includes(id)||!p.partnership_id||type!==o.fact_type) continue;
+      if(type==='partnership.choice'&&actorId!==id) continue;
+      // A choice may be observed after its outcome, or have no matching account.
+      const key=`${o.tick}/${p.partnership_id}`, row=books.get(key)||{tick:o.tick};
+      if(type==='partnership.choice') row.choice=p;
+      else {row.type=type;row.account=p;}
+      books.set(key,row);
+    }else if(actorId===id&&type==='work.choice'){
       work.push({tick:o.tick,p});
       if(work.length>3) work.shift();
     }else if(type==='work.awarded'){
@@ -207,6 +294,7 @@ function storyLifeSection(a){
         .map(([label,v])=>`${label} ${v>0?'+':''}${v}`);
       const reason=p.reason==='confidence.shared'?(zh?'私下倾诉':'Confided')
         :p.reason==='work.awarded'?(zh?'短工分配':'Shift allocation')
+        :p.reason==='partnership.settled'?(zh?'合伙结算':'Partnership settlement')
         :p.reason==='social.helped'?(zh?'得到帮助':'Received help')
         :p.reason==='social.repaid'?(zh?'对方还了人情':'Repaid')
         :STORY_RATIONS.get(p.reason)?.[zh?0:1];
@@ -224,6 +312,7 @@ function storyLifeSection(a){
     const state=done?(zh?'已达成':'Achieved'):(zh?'进行中':'In progress');
     html+=`<div class="section-title">${zh?'人生目标':'Life goal'}</div><div class="item"><div class="knowledge-meta"><strong>${esc(title(goal.kind))}</strong><span class="tag">${state}</span></div>${esc(goal.progress)} / ${esc(goal.target)}</div>`;
   }
+  html+=storyPartnershipBooks(books,id,turn);
   if(work.length){
     const rows=work.reverse().map(({tick,p})=>{
       const result=awards.get(`${tick}/${p.location_id}`);

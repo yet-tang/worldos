@@ -32,6 +32,22 @@ WORK_REASONS = {
     "grievance": "还记着旧怨",
     "setback": "记得上次落空的经历",
 }
+PARTNERSHIP_REASONS = {
+    "trust": "信得过对方",
+    "cooperation": "记得过去一起干活的经历",
+    "need": "想补些口粮",
+    "reserve": "想多留点余粮",
+    "care": "想照应对方",
+    "reciprocity": "记着以前的人情",
+    "fatigue": "眼下体力不支",
+    "alternative": "看中了别的活计",
+    "distance": "不在合伙的地方",
+    "imbalance": "觉得付出和所得不相称",
+    "distrust": "信不过对方",
+    "independence": "想自己做主",
+    "solidarity": "想和对方一起担着",
+    "upkeep": "担心仓里的粮受潮",
+}
 
 
 def work_choice(actor: str, p: dict, names: dict[str, str]) -> str:
@@ -43,6 +59,10 @@ def work_choice(actor: str, p: dict, names: dict[str, str]) -> str:
     }[p["choice"]]
     reason = WORK_REASONS.get(p["reason"])
     line = f"「{p['site']}」{actor}{reason + '，' if reason else ''}{plan}。"
+    return line + work_cost(p)
+
+
+def work_cost(p: dict) -> str:
     costs = []
     if p.get("fatigue_cost"):
         costs.append(f"疲劳+{p['fatigue_cost']}")
@@ -52,7 +72,64 @@ def work_choice(actor: str, p: dict, names: dict[str, str]) -> str:
             resource, resource
         )
         costs.append(f"本行少产{lost['quantity']}份{label}")
-    return line + ("，".join(costs) + "。" if costs else "")
+    return "，".join(costs) + "。" if costs else ""
+
+
+def partnership_record(
+    event: NarrativeEvent, names: dict[str, str], viewer_id: str
+) -> str:
+    """Read the pair's books and only the viewpoint resident's intentions."""
+    p = event.payload
+    members = p["members"]
+    if viewer_id not in members:
+        return ""
+    if event.event_type == "partnership.choice":
+        if event.actor_id != viewer_id:
+            return ""
+        other = names[p["target_id"]]
+        decision = {
+            "invest": f"愿意出一份粮和{other}合伙",
+            "work": "打算去合种的地里干活",
+            "outside": "打算另做别的活",
+            "rest": "打算歇一歇",
+            "leave": "想散伙",
+        }[p["action"]]
+        reason = PARTNERSHIP_REASONS.get(p["reason"])
+        request = f"，想领{p['request']}份粮" if p["request"] else ""
+        if p.get("surplus"):
+            request = "，想从余粮中领回自己挣的一份"
+        return (
+            f"{names[viewer_id]}{reason + '，' if reason else ''}{decision}{request}。"
+            + work_cost(p)
+        )
+
+    pair = "和".join(names[k] for k in members)
+    stock = f"共存{p['stock']}份粮。"
+    if event.event_type == "partnership.formed":
+        return f"{pair}在{p['location_id']}合伙，各出一份粮。{stock}"
+    if event.event_type == "partnership.dissolved":
+        initiators = "和".join(names[k] for k in p["initiators"])
+        proposal = f"{initiators}提出散伙。" if initiators else ""
+        split = "，".join(f"{names[k]}分得{p['payouts'][k]}份" for k in members)
+        return f"{proposal}{pair}结束合伙。{split}。{stock}"
+    if event.event_type != "partnership.settled":
+        return ""
+    workers = "和".join(names[k] for k in p["workers"]) or "无人"
+    lines = [f"{pair}的合伙账 · {workers}出力，收成{p['harvest']}份粮。"]
+    if p.get("spoiled"):
+        lines.append(f"无人照看，损耗{p['spoiled']}份粮。")
+    for key in members:
+        request, paid = p["requests"][key], p["payouts"][key]
+        if request or paid:
+            lines.append(f"{names[key]}想领{request}份，实领{paid}份。")
+        if key in p["refused"]:
+            lines.append(f"{names[key]}想多领一份，对方没答应。")
+        elif key in p["supported"]:
+            lines.append(f"对方同意{names[key]}多领一份。")
+    totals = "，".join(
+        f"{names[k]}出力{p['labor'][k]}回、领粮{p['drawn'][k]}份" for k in members
+    )
+    return "".join(lines) + stock + f"两人合伙至今，{totals}。"
 
 
 def work_award(p: dict, names: dict[str, str]) -> str:
@@ -125,7 +202,10 @@ def personal(event: NarrativeEvent, names: dict[str, str]) -> str:
             )
             if p[key]
         )
-        lead = "短工分配后，" if p.get("reason") == "work.awarded" else ""
+        lead = {
+            "work.awarded": "短工分配后，",
+            "partnership.settled": "合伙结算后，",
+        }.get(p.get("reason"), "")
         return f"{lead}{actor}对{names[p['other_id']]}的感受变了 · {changes}。"
     if kind.startswith("life."):
         verb = {
@@ -189,7 +269,7 @@ def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
     return ""
 
 
-def vary_cast(data: dict, trait, ties) -> None:
+def vary_cast(data: dict, trait, ties, goal=None) -> None:
     """Keep seeded identities and jobs when varying an unlisted resident."""
     original = WorldConfig.model_validate(data)
     names = [
@@ -200,6 +280,11 @@ def vary_cast(data: dict, trait, ties) -> None:
     cast = data.setdefault("cast", [])
     cast.extend({"name": name} for name in names[len(cast) :])
     members = dict(zip(names, cast, strict=True))
+    if goal:
+        actor, aim = goal
+        if actor not in members or aim not in GOALS:
+            raise ValueError("请指定居民姓名，人生目标可选 " + "、".join(GOALS))
+        members[actor]["life_goal"] = aim
     if trait:
         actor, key, value = trait
         if actor not in members or not value.isdecimal() or int(value) > 100:
@@ -234,6 +319,9 @@ def main() -> None:
     parser.add_argument("--ticks", type=int, default=5)
     parser.add_argument("--trait", nargs=3, metavar=("姓名", "性格", "分值"))
     parser.add_argument(
+        "--goal", nargs=2, metavar=("姓名", "目标"), help="改动一位居民的初始人生目标"
+    )
+    parser.add_argument(
         "--tie",
         nargs=3,
         action="append",
@@ -244,19 +332,24 @@ def main() -> None:
     parser.add_argument(
         "--no-work-sites", action="store_true", help="这次模拟不提供短工"
     )
+    parser.add_argument(
+        "--no-partnerships", action="store_true", help="这次模拟关闭合伙经营"
+    )
     args = parser.parse_args()
     if args.ticks < 1:
         parser.error("回合数须大于零")
     data = json.loads(args.config.read_text(encoding="utf-8"))
-    if args.lives or args.inner_conflicts:
+    if args.lives or args.inner_conflicts or args.goal:
         data["character_lives"] = True
     if args.inner_conflicts is not None:
         data["inner_conflicts"] = args.inner_conflicts
     if args.no_work_sites:
         data.pop("work_sites", None)
-    if args.trait or args.tie:
+    if args.no_partnerships:
+        data.pop("partnerships", None)
+    if args.trait or args.tie or args.goal:
         try:
-            vary_cast(data, args.trait, args.tie)
+            vary_cast(data, args.trait, args.tie, args.goal)
         except ValueError as exc:
             parser.error(str(exc))
     config = WorldConfig.model_validate(data)
@@ -284,7 +377,10 @@ def main() -> None:
             print(f"《{config.name}》 · {viewpoint}所见 · 前{args.ticks}回合")
             lines = []
             for e in view.events:
-                line = describe(e, names)
+                if e.event_type.startswith("partnership."):
+                    line = partnership_record(e, names, actor_id)
+                else:
+                    line = describe(e, names)
                 if not line and config.character_lives:
                     line = personal(e, names)
                 if (

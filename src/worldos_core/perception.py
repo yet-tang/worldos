@@ -86,11 +86,15 @@ class PerceptionEngine:
         return store.append_batch(timeline_id, candidates, expected_sequence=expected_sequence)
 
     def _can_perceive(self, observer_id: str, source: Event, state: WorldProjection) -> bool:
-        if source.event_type in {"choice.weighed", "choice.reflected", "work.choice"}:
+        if source.event_type in {"choice.weighed", "choice.reflected", "work.choice", "partnership.choice"}:
             return observer_id == source.actor_id
+        if source.event_type.startswith("partnership."):
+            return observer_id in source.subject_ids
         if source.event_type == "work.awarded":
             return observer_id in source.subject_ids or observer_id in source.metadata.get("witness_ids", ())
-        if source.event_type == "entity.component_set" and source.payload.get("component") == "work_site":
+        if source.event_type == "entity.component_set" and source.payload.get("component") in {
+            "work_site", "partnerships", "partnership_estates",
+        }:
             return False
         if state.flags.get("character_lives") is True and source.event_type == "entity.component_set":
             # A person helping a neighbor does not gain the neighbor's private ledger.
@@ -120,11 +124,11 @@ class PerceptionEngine:
             parts.append(source.payload["secret_id"])
         elif source.event_type == "bond.changed":
             parts.append(source.payload["other_id"])
-            if source.payload.get("reason") == "work.awarded":
+            if source.payload.get("reason") in {"work.awarded", "partnership.settled"}:
                 # One settlement per site and tick. The timeline id must not
                 # affect belief ordering or working-memory eviction on a fork.
-                parts.extend(("work.awarded", source.tick))
-        elif source.event_type in {"work.choice", "work.awarded"}:
+                parts.extend((source.payload["reason"], source.tick))
+        elif source.event_type in {"work.choice", "work.awarded"} or source.event_type.startswith("partnership."):
             parts.append(source.correlation_id)
         elif source.event_type in {"choice.weighed", "choice.reflected"}:
             parts.extend((source.payload["choice_id"], source.payload.get("reason")))

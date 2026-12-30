@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -199,7 +200,69 @@ def replay_social(events: list[Event], initial: SocialProjection | None = None) 
     return state
 
 
-def _bond_responses(source: Event) -> Iterator[tuple[str, str, str]]:
+@dataclass(frozen=True)
+class PartnershipExperience:
+    other_id: str
+    joint_harvest: bool
+    received: bool
+    helped: bool
+    denied: int
+    carried: int
+
+
+def partnership_experience(source: Event, owner: str) -> PartnershipExperience | None:
+    """Read the same settlement from either partner's side of the account."""
+    p = source.payload
+    members = p["members"]
+    if (
+        len(members) != 2 or members[0] == members[1] or owner not in members
+        or tuple(members) != source.subject_ids or source.actor_id != members[0]
+    ):
+        return None
+    other = members[1] if members[0] == owner else members[0]
+    requests, payouts = p["requests"], p["payouts"]
+    workers = set(p["workers"])
+
+    def received(key: str) -> bool:
+        return key in p["supported"] and requests[key] == 2 and payouts[key] == 2
+
+    # A lean harvest alone is no evidence the other person withheld consent.
+    denied = 0
+    if owner in p["refused"] and requests[owner] == 2:
+        denied = max(0, requests[owner] - payouts[owner])
+    helped = received(other)
+    carried = payouts[other] if workers == {owner} and not helped else 0
+    return PartnershipExperience(
+        other, workers == set(members) and p["harvest"] > 0,
+        received(owner), helped, denied, carried,
+    )
+
+
+def _partnership_deltas(
+    actor: EntityProjection, experience: PartnershipExperience, tie: int,
+) -> tuple[int, int, int]:
+    """Someone can value working together and still resent the way food was split."""
+    joint = int(experience.joint_harvest)
+    support = int(experience.received)
+    trust = 2 * joint + 3 * support
+    affinity = joint + 3 * support
+    if not (experience.denied or experience.carried):
+        return trust, affinity, -joint - 3 * support
+
+    traits = actor.components.get("personality", {})
+    drives = actor.components.get("drives", {})
+    aim = actor.components.get("aspiration", {})
+    goal = aim.get("kind") if aim.get("status") == "active" else None
+    stakes = drives.get("security" if experience.denied else "status", 50)
+    concern = (stakes + traits.get("assertiveness", 50)) // 2
+    concern += {"security": 15, "standing": 12, "care": -20, "belonging": -10}.get(goal, 0)
+    concern -= traits.get("generosity", 50) // 2 + tie // 2
+    impact = 2 * experience.denied + experience.carried
+    hurt = min(8, max(0, concern * impact + 12) // 25)
+    return trust - hurt // 2, affinity - hurt // 3, hurt
+
+
+def _bond_responses(source: Event) -> Iterator[tuple[str, str, str | PartnershipExperience]]:
     """Yield direct experiences as (resident, other, experience).
 
     A witness can observe food changing hands without receiving it. In
@@ -225,6 +288,11 @@ def _bond_responses(source: Event) -> Iterator[tuple[str, str, str]]:
     elif source.event_type in {"social.helped", "social.repaid"}:
         # The ordinary reducer already credits trust and affection for these.
         yield p["target_id"], actor, "relief"
+    elif source.event_type == "partnership.settled":
+        for owner in source.subject_ids:
+            experience = partnership_experience(source, owner)
+            if experience:
+                yield owner, experience.other_id, experience
     elif source.event_type == "work.awarded":
         workers = set(p["workers"])
         contenders = set(p["contenders"])
@@ -304,6 +372,8 @@ def derive_bond_events(
         award = source.event_type == "work.awarded"
         if award and world.flags.get("work_sites") is not True:
             continue
+        if source.event_type == "partnership.settled" and world.flags.get("partnerships") is not True:
+            continue
         for owner, other, experience in _bond_responses(source):
             key = (owner, source.event_id, other if award else None)
             if owner == other or key in seen:
@@ -315,8 +385,13 @@ def derive_bond_events(
                 continue
             seen.add(key)
             before = staged.bond(owner, other)
-            tie = tie_score(resident, other, staged) if experience == "outbid" else 0
-            trust, affinity, grievance = _response_deltas(resident, before, experience, tie=tie)
+            if isinstance(experience, PartnershipExperience):
+                trust, affinity, grievance = _partnership_deltas(
+                    resident, experience, tie_score(resident, other, staged),
+                )
+            else:
+                tie = tie_score(resident, other, staged) if experience == "outbid" else 0
+                trust, affinity, grievance = _response_deltas(resident, before, experience, tie=tie)
             _adjust_bond(
                 staged, owner, other, trust=trust, affinity=affinity, grievance=grievance,
             )
