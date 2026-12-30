@@ -147,6 +147,15 @@ label{font-size:12px;color:#b9c8dc}input,select{width:100%;border:1px solid #304
           <div class="notice" style="margin:9px 0 12px">每个人都有自己想过的生活。相处的经历会影响他们信任谁、向谁说心里话。</div>
           <label class="check"><input id="innerConflicts" type="checkbox" disabled aria-describedby="innerHint">开启内心冲突与反思</label>
           <div class="notice" id="innerHint" style="margin:9px 0 12px">需先开启人生目标。面对两难，居民会记得自己放下了什么。后来的经历会影响下一次取舍。</div>
+          <label class="check"><input id="workSites" type="checkbox" disabled aria-describedby="workHint" aria-controls="workFields">设置有限的短工机会</label>
+          <div class="notice" id="workHint" style="margin:9px 0 12px">需先开启人生目标。世界的第一个地点每回合最多招一班短工，居民可以争取、让给别人或搭伙平分工钱。</div>
+          <fieldset id="workFields" hidden disabled style="border:0;padding:0;margin:0 0 12px;min-width:0">
+            <div class="fields">
+              <div class="field full"><label for="workName">活计名称</label><input id="workName" required maxlength="80" pattern=".*\\S.*" value="搬运粮袋"></div>
+              <div class="field"><label for="workShifts">总班数（1 到 1000）</label><input id="workShifts" type="number" min="1" max="1000" required value="6"></div>
+              <div class="field"><label for="workPay">每班共付几份粮（2 到 20 的偶数）</label><input id="workPay" type="number" min="2" max="20" step="2" required value="4"></div>
+            </div>
+          </fieldset>
           <label class="check"><input id="socialDilemmas" type="checkbox">开启粮食之约</label>
           <div class="notice" style="margin-top:9px">当邻居缺粮时，居民可以许诺分粮。遇到更急需帮助的人，居民会怎样取舍？</div>
         </div>
@@ -176,8 +185,13 @@ function syncInnerConflicts(){
   const field=$('innerConflicts');
   field.disabled=!$('characterLives').checked;
   if(field.disabled) field.checked=false;
+  const work=$('workSites');
+  work.disabled=!$('characterLives').checked;
+  if(work.disabled) work.checked=false;
+  $('workFields').disabled=$('workFields').hidden=!work.checked;
 }
 $('characterLives').onchange=syncInnerConflicts;
+$('workSites').onchange=syncInnerConflicts;
 window.addEventListener('pageshow',syncInnerConflicts);
 $('worldType').onchange=()=>{
   const m={agrarian_town:'agrarian',modern_community:'modern',island_survival:'primitive',mars_colony:'future'};
@@ -244,6 +258,13 @@ $('createForm').onsubmit=async e=>{
       conflicts:[...document.querySelectorAll('input[name=conflict]:checked')].map(x=>x.value),
       seed:$('seed').value
     };
+    if(config.character_lives&&$('workSites').checked){
+      config.work_sites=[{
+        name:$('workName').value.trim(),
+        shifts:Number($('workShifts').value),
+        pay:Number($('workPay').value)
+      }];
+    }
     const result=await api('/api/worlds',{
       method:'POST',
       headers:{'Content-Type':'application/json'},

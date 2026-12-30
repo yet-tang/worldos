@@ -225,10 +225,26 @@ def _bond_responses(source: Event) -> Iterator[tuple[str, str, str]]:
     elif source.event_type in {"social.helped", "social.repaid"}:
         # The ordinary reducer already credits trust and affection for these.
         yield p["target_id"], actor, "relief"
+    elif source.event_type == "work.awarded":
+        workers = set(p["workers"])
+        contenders = set(p["contenders"])
+        if len(workers) not in (1, 2) or actor not in workers or not workers <= contenders:
+            return
+        if len(workers) == 2:
+            first, second = sorted(workers)
+            yield first, second, "coworker"
+            yield second, first, "coworker"
+        for giver, beneficiary in sorted(p["yielded"].items()):
+            if beneficiary in workers and giver not in contenders:
+                yield beneficiary, giver, "received"
+        if p["contested"]:
+            for loser in sorted(contenders - workers):
+                for worker in sorted(workers):
+                    yield loser, worker, "outbid"
 
 
 def _response_deltas(
-    actor: EntityProjection, bond: SocialBond, experience: str,
+    actor: EntityProjection, bond: SocialBond, experience: str, *, tie: int = 0,
 ) -> tuple[int, int, int]:
     """Trust, affinity and grievance can change independently."""
     traits = actor.components.get("personality", {})
@@ -242,7 +258,15 @@ def _response_deltas(
     if experience == "confided":
         # Disclosure is evidence of openness, not of a kept promise.
         return 1, 2 + traits.get("sociability", 50) // 20, 0
+    if experience == "outbid":
+        # An unsuccessful bid can sting without implying that the winner cheated.
+        status = actor.components.get("drives", {}).get("status", 50)
+        stakes = (security + status + traits.get("assertiveness", 50)) // 3
+        resentment = stakes - generosity // 2 - tie // 2
+        return 0, 0, max(0, min(6, (resentment + 9) // 15))
     relief = 2 + generosity // 25
+    if experience == "coworker":
+        return 3, 2, -relief
     if experience == "honored":
         return 7, 3, -relief
     if experience == "received":
@@ -263,8 +287,13 @@ def derive_bond_events(
     if world.flags.get("character_lives") is not True:
         return []
     staged = social.model_copy(update={"bonds_by_actor": dict(social.bonds_by_actor)})
+    # A single award may involve several partners or competitors per resident.
     seen = {
-        (event.actor_id, cause)
+        (
+            event.actor_id,
+            cause,
+            event.payload["other_id"] if event.payload.get("reason") == "work.awarded" else None,
+        )
         for event in events if event.event_type == "bond.changed"
         for cause in event.caused_by
     }
@@ -272,17 +301,22 @@ def derive_bond_events(
     for source in sorted(events, key=lambda event: event.sequence):
         if source.tick != tick:
             continue
+        award = source.event_type == "work.awarded"
+        if award and world.flags.get("work_sites") is not True:
+            continue
         for owner, other, experience in _bond_responses(source):
-            if owner == other or (owner, source.event_id) in seen:
+            key = (owner, source.event_id, other if award else None)
+            if owner == other or key in seen:
                 continue
             if owner not in source.subject_ids or other not in source.subject_ids:
                 continue
             resident = world.entities.get(owner)
             if resident is None or resident.kind != "character" or not resident.active:
                 continue
-            seen.add((owner, source.event_id))
+            seen.add(key)
             before = staged.bond(owner, other)
-            trust, affinity, grievance = _response_deltas(resident, before, experience)
+            tie = tie_score(resident, other, staged) if experience == "outbid" else 0
+            trust, affinity, grievance = _response_deltas(resident, before, experience, tie=tie)
             _adjust_bond(
                 staged, owner, other, trust=trust, affinity=affinity, grievance=grievance,
             )
