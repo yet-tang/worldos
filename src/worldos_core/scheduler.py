@@ -120,14 +120,18 @@ class DeterministicTickEngine:
                 derive_aspirations(cache.world, cache.social, [], tick=tick, initial=True, history=cache.history),
                 committed, phase_counts,
             )
-        work = lives and cache.world.flags.get("work_sites") is True
+        settlements = set()
+        if lives and cache.world.flags.get("work_sites") is True:
+            settlements.add("work.awarded")
+        if lives and cache.world.flags.get("partnerships") is True:
+            settlements.add("partnership.settled")
         pre_context = ModuleContext(
             timeline_id=timeline_id,
             tick=tick,
             world=cache.world,
             history=tuple(cache.history),
             social=cache.social if lives else None,
-            memory=cache.memory if work else None,
+            memory=cache.memory if settlements else None,
         )
         perception_state = cache.world.model_copy(deep=True)
         self._append(
@@ -137,9 +141,9 @@ class DeterministicTickEngine:
             committed,
             phase_counts,
         )
-        if work:
+        if settlements:
             # Settle workplace reactions before anyone makes their social plans.
-            awards = [e for e in committed if e.event_type == "work.awarded"]
+            awards = [e for e in committed if e.event_type in settlements]
             self._append(
                 cache, timeline_id,
                 derive_bond_events(cache.world, cache.social, awards, tick=tick),
@@ -315,7 +319,7 @@ class DeterministicTickEngine:
                     ),
                     committed, phase_counts,
                 )
-            interactions = [e for e in committed if e.event_type != "work.awarded"] if work else committed
+            interactions = [e for e in committed if e.event_type not in settlements] if settlements else committed
             self._append(
                 cache, timeline_id,
                 derive_bond_events(cache.world, cache.social, interactions, tick=tick),

@@ -104,6 +104,7 @@ class WorldConfig(BaseModel):
     social_dilemmas: StrictBool = False
     character_lives: StrictBool = False
     inner_conflicts: StrictBool = False
+    partnerships: StrictBool = False
     work_sites: list[WorkSite] = Field(default_factory=list, max_length=20)
     cast: list[CastMember] = Field(default_factory=list, max_length=200)
 
@@ -143,6 +144,8 @@ class WorldConfig(BaseModel):
     def validate_cast(self) -> Self:
         if self.inner_conflicts and not self.character_lives:
             raise ValueError("inner_conflicts requires character_lives")
+        if self.partnerships and not self.character_lives:
+            raise ValueError("partnerships requires character_lives")
         if len(self.cast) > self.population:
             raise ValueError("cast exceeds population")
         names = {member.name for member in self.cast}
@@ -178,6 +181,8 @@ class WorldConfig(BaseModel):
             data.pop("character_lives")
         if not self.inner_conflicts:
             data.pop("inner_conflicts")
+        if not self.partnerships:
+            data.pop("partnerships")
         if not self.work_sites:
             data.pop("work_sites")
         return data
@@ -322,6 +327,7 @@ def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None
         **({"social_dilemmas": True} if config.social_dilemmas else {}),
         **({"character_lives": True} if config.character_lives else {}),
         **({"inner_conflicts": True} if config.inner_conflicts else {}),
+        **({"partnerships": True} if config.partnerships else {}),
         **({"work_sites": True} if config.work_sites else {}),
     }})]
 

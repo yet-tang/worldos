@@ -147,6 +147,8 @@ label{font-size:12px;color:#b9c8dc}input,select{width:100%;border:1px solid #304
           <div class="notice" style="margin:9px 0 12px">每个人都有自己想过的生活。相处的经历会影响他们信任谁、向谁说心里话。</div>
           <label class="check"><input id="innerConflicts" type="checkbox" disabled aria-describedby="innerHint">开启内心冲突与反思</label>
           <div class="notice" id="innerHint" style="margin:9px 0 12px">需先开启人生目标。面对两难，居民会记得自己放下了什么。后来的经历会影响下一次取舍。</div>
+          <label class="check"><input id="partnerships" type="checkbox" disabled aria-describedby="partnershipHint">允许居民合伙经营</label>
+          <div class="notice" id="partnershipHint" style="margin:9px 0 12px">需先开启人生目标。两人可以各出一份粮合伙耕作。收成归两人共有，各自决定出力、分粮或散伙。</div>
           <label class="check"><input id="workSites" type="checkbox" disabled aria-describedby="workHint" aria-controls="workFields">设置有限的短工机会</label>
           <div class="notice" id="workHint" style="margin:9px 0 12px">需先开启人生目标。世界的第一个地点每回合最多招一班短工，居民可以争取、让给别人或搭伙平分工钱。</div>
           <fieldset id="workFields" hidden disabled style="border:0;padding:0;margin:0 0 12px;min-width:0">
@@ -185,6 +187,9 @@ function syncInnerConflicts(){
   const field=$('innerConflicts');
   field.disabled=!$('characterLives').checked;
   if(field.disabled) field.checked=false;
+  const partners=$('partnerships');
+  partners.disabled=!$('characterLives').checked;
+  if(partners.disabled) partners.checked=false;
   const work=$('workSites');
   work.disabled=!$('characterLives').checked;
   if(work.disabled) work.checked=false;
@@ -254,6 +259,7 @@ $('createForm').onsubmit=async e=>{
       social_stability:Number($('stability').value),
       character_lives:$('characterLives').checked,
       inner_conflicts:$('characterLives').checked&&$('innerConflicts').checked,
+      partnerships:$('characterLives').checked&&$('partnerships').checked,
       social_dilemmas:$('socialDilemmas').checked,
       conflicts:[...document.querySelectorAll('input[name=conflict]:checked')].map(x=>x.value),
       seed:$('seed').value

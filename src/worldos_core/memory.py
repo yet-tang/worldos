@@ -64,6 +64,7 @@ class MemoryEngine:
                         "confidence.formed", "confidence.shared", "bond.changed",
                         "choice.weighed", "choice.reflected",
                         "work.choice", "work.awarded",
+                        "partnership.choice", "partnership.formed", "partnership.settled", "partnership.dissolved",
                     }:
                         semantic_id += f"_{belief.belief_id}"
                     events.append(self._event(owner_id, semantic_id, "semantic", tick, belief.model_dump(mode="json"), (belief.belief_id,), belief.confidence, 0.8))
