@@ -164,11 +164,11 @@ def has_value(text):
     return value not in PLACEHOLDERS and re.fullmatch(r"\[[^\]]*\]", value) is None
 
 
-def has_pass_evidence(issue):
+def pass_evidence_at(issue):
     status, comment = latest_status(issue.comments)
     if (status != "PASSED" or comment["isMinimized"] or not comment["author"]
             or comment["createdAt"] <= issue.latest_reopen):
-        return False
+        return None
     fields = [
         line.strip(" #*_-\t").replace("**", "") for line in comment["body"].splitlines()[1:]
     ]
@@ -181,10 +181,10 @@ def has_pass_evidence(issue):
             value = line[match.end():].strip()
             if not value:
                 value = next((following for following in fields[index + 1:] if following), "")
-                if any(pattern.match(value) for pattern in (ACCEPTOR, STATUS_LINE, SCOPE_LINE)):
+                if any(pattern.match(value) for pattern in (ACCEPTOR, EVIDENCE, STATUS_LINE, SCOPE_LINE)):
                     value = ""
             evidence |= has_value(value)
-    return acceptor and evidence
+    return comment["createdAt"] if acceptor and evidence else None
 
 
 def check_project(issues):
@@ -218,7 +218,7 @@ def check_project(issues):
         elif not inverse(issues[number]):
             errors.append(f"#{issue.number} 与 #{number} 的{relation}关系缺少反向记录")
 
-    declared_passed = set()
+    declared_passed = {}
     graph = TopologicalSorter()
     for number, issue in sorted(issues.items()):
         this = repo, number
@@ -242,13 +242,20 @@ def check_project(issues):
             continue
         status = issue.statuses[0]
         if issue.state == "OPEN" and status in OPEN_STATUSES:
+            if status in {"ready", "running"}:
+                recorded_status, record = latest_status(issue.comments)
+                if record and recorded_status.casefold().replace("_", "-") != status:
+                    diagnostic = f"STATUS: {recorded_status}" if recorded_status else "无有效状态的 STATUS"
+                    errors.append(
+                        f"#{number} status:{status} 与最新 {diagnostic} 评论冲突"
+                    )
             continue
         if issue.state == "CLOSED":
             if status == "cancelled" and issue.reason in {"NOT_PLANNED", "DUPLICATE"}:
                 continue
             if status == "passed" and issue.reason == "COMPLETED":
-                if has_pass_evidence(issue):
-                    declared_passed.add(number)
+                if approved_at := pass_evidence_at(issue):
+                    declared_passed[number] = approved_at
                 else:
                     errors.append(f"#{number} 最新 STATUS: PASSED 验收记录缺失或无效，需验收人和证据")
                 continue
@@ -262,7 +269,8 @@ def check_project(issues):
         errors.append(f"任务关系存在环：{cycle}")
         return len(scoped), errors
 
-    passed = set()
+    # Store a revalidation time only when a real reopen affected the acceptance chain.
+    passed = {}
     for number in order:
         issue = issues[number]
         unavailable = [
@@ -270,6 +278,7 @@ def check_project(issues):
             if (owner, other) not in passed
         ]
         if number in declared_passed:
+            approved_at = declared_passed[number]
             unfinished = [
                 f"#{other}" for owner, other in sorted(issue.children)
                 if (owner, other) not in passed
@@ -278,8 +287,18 @@ def check_project(issues):
                 errors.append(f"#{number} 父任务提前完成，子任务未正式通过：{', '.join(unfinished)}")
             if unavailable:
                 errors.append(f"#{number} 提前完成，前置未正式通过：{', '.join(unavailable)}")
-            if not unfinished and not unavailable:
-                passed.add((repo, number))
+            revalidated = {
+                ref: passed[ref] for ref in issue.prerequisites | issue.children
+                if passed.get(ref)
+            }
+            stale = [
+                f"#{other}" for (_, other), date in sorted(revalidated.items())
+                if approved_at <= date
+            ]
+            if stale:
+                errors.append(f"#{number} 在 {', '.join(stale)} 重验后未重新验收")
+            if not unfinished and not unavailable and not stale:
+                passed[(repo, number)] = approved_at if issue.latest_reopen or revalidated else ""
         elif issue.statuses in {("ready",), ("running",)} and unavailable:
             errors.append(
                 f"#{number} 已进入 status:{issue.statuses[0]}，前置未正式通过："

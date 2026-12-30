@@ -86,6 +86,24 @@ def test_open_dependency_stops_ready_or_running_leaf(status):
     assert errors == [f"#1 已进入 status:{status}，前置未正式通过：#2"]
 
 
+@pytest.mark.parametrize("status", ["ready", "running"])
+def test_latest_conflicting_status_stops_active_issue(status):
+    _, errors = check(issue(1, status, comments=[
+        comment(f"STATUS: {status.upper()}", date="2026-12-30T10:00:00Z"),
+        comment("STATUS: BLOCKED\n\nSTOP"),
+        comment("请补一份材料。", date="2026-12-30T11:00:00Z"),
+    ]))
+    assert errors == [f"#1 status:{status} 与最新 STATUS: BLOCKED 评论冲突"]
+
+
+def test_ordinary_discussion_does_not_override_latest_status():
+    assert check(issue(1, "running", comments=[
+        comment("STATUS: BLOCKED", date="2026-12-30T10:00:00Z"),
+        comment("STATUS: RUNNING"),
+        comment("讨论。\nSTATUS: BLOCKED 是之前的情况。", date="2026-12-30T11:00:00Z"),
+    ])) == (1, [])
+
+
 def test_closed_cancelled_check_is_valid_but_does_not_release():
     _, errors = check(
         issue(1, "ready", before=[2]),
@@ -112,6 +130,9 @@ def test_closed_cancelled_check_is_valid_but_does_not_release():
         comment("STATUS: PASSED\n验收人：Ada\n验收证据：待补。"),
     ]),
     issue(2, "passed", after=[1], state="CLOSED", reason="COMPLETED", comments=[
+        comment("STATUS: PASSED\n验收人：Ada\n验收依据：\n验收证据：待补"),
+    ]),
+    issue(2, "passed", after=[1], state="CLOSED", reason="COMPLETED", comments=[
         comment("STATUS: PASSED\n验收证据：12 passed"),
     ]),
     issue(2, "passed", after=[1], state="CLOSED", reason="COMPLETED", comments=[
@@ -125,7 +146,8 @@ def test_closed_cancelled_check_is_valid_but_does_not_release():
     ]),
 ], ids=[
     "open-reopened", "wrong-close-reason", "stale-approval-after-reopen", "later-status",
-    "minimized-approval", "missing-evidence", "placeholder-evidence", "missing-acceptor",
+    "minimized-approval", "missing-evidence", "placeholder-evidence", "adjacent-placeholder",
+    "missing-acceptor",
     "unfilled-template", "scope-is-not-evidence", "deleted-author",
 ])
 def test_historical_prerequisites_still_require_formal_pass(prerequisite):
@@ -140,11 +162,58 @@ def test_acceptance_after_reopening_uses_latest_status_comment():
         issue(1, "running", before=[2]),
         issue(2, "passed", after=[1], state="CLOSED", reason="COMPLETED", comments=[
             comment("STATUS: RUNNING", date="2026-12-30T10:10:00Z"),
-            comment("STATUS: PASSED\n- **验收人：** Ada\n## 验收证据\n- 12 tests passed"),
+            comment("STATUS: PASSED\n- **验收人：** Ada\n验收依据：\n## 验收证据\n- 12 tests passed"),
             comment("讨论已归档。", date="2026-12-30T11:00:00Z"),
         ], reopens=["2026-12-30T10:00:00Z"]),
     )
     assert errors == []
+
+
+@pytest.mark.parametrize("as_child", [False, True])
+@pytest.mark.parametrize("new_approval", [False, True])
+def test_reopened_ancestor_requires_fresh_acceptance_before_downstream_can_start(as_child, new_approval):
+    _, errors = check(
+        issue(1, "ready", before=[2]),
+        issue(2, "passed", state="CLOSED", reason="COMPLETED", after=[1],
+              children=[3] if as_child else [], before=[] if as_child else [3], comments=[
+                  comment(APPROVAL, date="2026-12-30T11:00:00Z" if new_approval else "2026-12-28T11:00:00Z")
+              ]),
+        issue(3, "passed", state="CLOSED", reason="COMPLETED", parent=2 if as_child else None,
+              after=[] if as_child else [2], reopens=["2026-12-29T11:00:00Z"], comments=[
+                  comment(APPROVAL),
+                  comment("补充一条非验收讨论。", date="2026-12-30T12:00:00Z"),
+              ]),
+    )
+    assert errors == ([] if new_approval else [
+        "#2 在 #3 重验后未重新验收",
+        "#1 已进入 status:ready，前置未正式通过：#2",
+    ])
+
+
+def test_revalidation_propagates_across_multiple_passed_tasks():
+    _, errors = check(
+        issue(1, "running", before=[2]),
+        issue(2, "passed", state="CLOSED", reason="COMPLETED", before=[3], after=[1],
+              comments=[comment(APPROVAL, date="2026-12-30T11:00:00Z")]),
+        issue(3, "passed", state="CLOSED", reason="COMPLETED", before=[4], after=[2],
+              comments=[comment(APPROVAL, date="2026-12-30T12:00:00Z")]),
+        issue(4, "passed", state="CLOSED", reason="COMPLETED", after=[3],
+              comments=[comment(APPROVAL)], reopens=["2026-12-29T11:00:00Z"]),
+    )
+    assert errors == [
+        "#2 在 #3 重验后未重新验收",
+        "#1 已进入 status:running，前置未正式通过：#2",
+    ]
+
+
+def test_later_approval_comment_without_reopening_does_not_invalidate_dependent():
+    assert check(
+        issue(1, "ready", before=[2]),
+        issue(2, "passed", state="CLOSED", reason="COMPLETED", before=[3], after=[1],
+              comments=[comment(APPROVAL, date="2026-12-29T11:00:00Z")]),
+        issue(3, "passed", state="CLOSED", reason="COMPLETED", after=[2],
+              comments=[comment(APPROVAL, date="2026-12-28T11:00:00Z"), comment(APPROVAL)]),
+    ) == (3, [])
 
 
 def test_mixed_completion_cycle_and_plain_dependency_cycle_are_rejected():
