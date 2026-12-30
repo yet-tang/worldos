@@ -24,11 +24,12 @@ const STORY_RATIONS=new Map([
   ['social.promise_lapsed',['约定作罢','Promise lapsed']]
 ]);
 for(const key of STORY_RATIONS.keys()) STORY_SOCIAL_FACTS.add(key);
+STORY_SOCIAL_FACTS.add('work.awarded');
 // Private experiences have their own rendering path. Do not include them in
 // shared activity, or repeat them in memory and belief lists.
 const STORY_PRIVATE_FACTS=new Set([
   'life.adopted','life.progressed','life.reconsidered','life.fulfilled',
-  'confidence.formed','confidence.shared','bond.changed','choice.weighed','choice.reflected'
+  'confidence.formed','confidence.shared','bond.changed','choice.weighed','choice.reflected','work.choice'
 ]);
 for(const kind of STORY_PRIVATE_FACTS) UI_TECHNICAL_FACTS.add(kind);
 function storyPrivateEvent(e){
@@ -36,6 +37,64 @@ function storyPrivateEvent(e){
   return STORY_PRIVATE_FACTS.has(e.event_type)||STORY_PRIVATE_FACTS.has(p.fact_type)
     ||STORY_PRIVATE_FACTS.has(p.content?.fact_type)
     ||(e.event_type==='entity.component_set'&&['secrets','aspiration','initial_life_goal'].includes(p.component));
+}
+function storyWorkChoice(p){
+  const zh=lang==='zh', other=actorLabel(p.target_id)||(zh?'别人':'another resident');
+  const plan={
+    compete:['我决定争取这班活。','I decided to apply for this shift.'],
+    team:[`我愿意和${other}搭伙。`,`I was willing to work with ${other}.`],
+    yield:[`我决定让${other}先去争这班活。`,`I stood aside for ${other}.`]
+  }[p.choice]?.[zh?0:1];
+  const reason={
+    need:['我眼下缺粮。','I needed food.'],
+    reserve:['我想多存点粮。','I wanted to save some food.'],
+    ambition:['我想争取这份收入。','I wanted the extra income.'],
+    loyalty:['我顾念彼此的交情。','Our friendship mattered to me.'],
+    trust:['我信得过对方。','I trusted them.'],
+    reciprocity:['我还记着以前的人情。','I remembered an earlier favor.'],
+    grievance:['我还记着那笔旧怨。','I still held a grudge.'],
+    setback:['我记得上次落空的经历。','I remembered missing out before.']
+  }[p.reason]?.[zh?0:1];
+  const cost=[];
+  if(p.fatigue_cost) cost.push((zh?'疲劳 +':'Fatigue +')+p.fatigue_cost);
+  if(p.forgone?.quantity>0){
+    const resource=resourceLabel(p.forgone.resource);
+    cost.push(zh?`本行少产 ${p.forgone.quantity} 份${resource}`:`Gave up ${p.forgone.quantity} ${resource} from my usual work`);
+  }
+  return [reason,plan,...cost].filter(Boolean).join(' ');
+}
+function storyWorkAward(p){
+  const zh=lang==='zh', workers=p.workers||[], each=p.pay/workers.length;
+  const who=workers.map(actorLabel).join(zh?'和':' and ');
+  const pieces=[`${placeLabel(p.location_id)} · ${p.site}`];
+  const yielded=Object.entries(p.yielded||{});
+  for(const [giver,other] of yielded.slice(0,3)){
+    pieces.push(zh?`${actorLabel(giver)}让${actorLabel(other)}先去争这班活。`:`${actorLabel(giver)} stood aside for ${actorLabel(other)}.`);
+  }
+  if(yielded.length>3) pieces.push(zh?`另有 ${yielded.length-3} 人退出。`:`${yielded.length-3} others stepped aside.`);
+  if(workers.length===2) pieces.push(zh?`${who}搭伙做完，各得 ${each} 份粮。`:`${who} worked together and earned ${each} food rations each.`);
+  else pieces.push(zh?`${who}接到这班活，挣了 ${p.pay} 份粮。`:`${who} took the shift and earned ${p.pay} food rations.`);
+  const missed=(p.contenders||[]).filter(id=>!workers.includes(id));
+  if(missed.length){
+    const shown=missed.slice(0,3);
+    if(missed.includes(selectedActor)&&!shown.includes(selectedActor)) shown[2]=selectedActor;
+    let people=shown.map(actorLabel).join(zh?'、':', ');
+    if(missed.length>3) people+=zh?`等 ${missed.length} 人`:` and ${missed.length-3} others`;
+    pieces.push(zh?`${people}没接到活。`:`${people} missed out.`);
+  }
+  if(p.remaining===0) pieces.push(zh?'这是最后一班。':'That was the last shift.');
+  else pieces.push(zh?`还剩 ${p.remaining} 班。`:`Shifts left · ${p.remaining}`);
+  return pieces.join(' ');
+}
+function storyOwnShift(result,id){
+  const zh=lang==='zh', workers=result.workers;
+  if(workers.includes(id)){
+    const partner=workers.find(key=>key!==id);
+    if(partner) return zh?`和${actorLabel(partner)}搭伙，各得 ${result.pay/2} 份粮`:`Worked with ${actorLabel(partner)} for ${result.pay/2} rations each`;
+    return zh?`接到活，挣了 ${result.pay} 份粮`:`Earned ${result.pay} rations`;
+  }
+  if(result.yielded?.[id]) return zh?'退出竞争':'Stepped aside';
+  return result.contenders.includes(id)?(zh?'没接到活':'Missed out'):'';
 }
 function storyOption(option){
   const other=actorLabel(option.target_id)||(lang==='zh'?'邻居':'a neighbor');
@@ -112,12 +171,19 @@ function storyLifeSection(a){
     standing:['守信立足','Keep commitments']
   }[k]?.[zh?0:1]||k);
   const turn=n=>zh?`第 ${n} 回合`:`Turn ${n}`;
-  const changes=[], secrets=[], choices=new Map();
+  const changes=[], secrets=[], choices=new Map(), work=[], awards=new Map();
   for(const o of a.observations||[]){
-    if(o.observer_id!==id||!STORY_PRIVATE_FACTS.has(o.fact_type)) continue;
+    if(o.observer_id!==id||(!STORY_PRIVATE_FACTS.has(o.fact_type)&&o.fact_type!=='work.awarded')) continue;
     const {type,actorId,payload:p}=uiFactEnvelope(o.data,o.fact_type);
     let line='';
-    if(actorId===id&&(type==='choice.weighed'||type==='choice.reflected')&&p.choice_id){
+    if(actorId===id&&type==='work.choice'){
+      work.push({tick:o.tick,p});
+      if(work.length>3) work.shift();
+    }else if(type==='work.awarded'){
+      // Observations in one turn are ordered by observation ID, not cause.
+      const result=storyOwnShift(p,id);
+      if(result) awards.set(`${o.tick}/${p.location_id}`,result);
+    }else if(actorId===id&&(type==='choice.weighed'||type==='choice.reflected')&&p.choice_id){
       const entry=choices.get(p.choice_id)||{reflections:[]};
       if(type==='choice.weighed'&&p.chosen&&p.alternative) entry.decision={tick:o.tick,p};
       if(type==='choice.reflected') entry.reflections.push({tick:o.tick,p});
@@ -140,6 +206,7 @@ function storyLifeSection(a){
         .filter(([,v])=>Number.isFinite(v)&&v)
         .map(([label,v])=>`${label} ${v>0?'+':''}${v}`);
       const reason=p.reason==='confidence.shared'?(zh?'私下倾诉':'Confided')
+        :p.reason==='work.awarded'?(zh?'短工分配':'Shift allocation')
         :p.reason==='social.helped'?(zh?'得到帮助':'Received help')
         :p.reason==='social.repaid'?(zh?'对方还了人情':'Repaid')
         :STORY_RATIONS.get(p.reason)?.[zh?0:1];
@@ -156,6 +223,13 @@ function storyLifeSection(a){
     const done=goal.status==='fulfilled';
     const state=done?(zh?'已达成':'Achieved'):(zh?'进行中':'In progress');
     html+=`<div class="section-title">${zh?'人生目标':'Life goal'}</div><div class="item"><div class="knowledge-meta"><strong>${esc(title(goal.kind))}</strong><span class="tag">${state}</span></div>${esc(goal.progress)} / ${esc(goal.target)}</div>`;
+  }
+  if(work.length){
+    const rows=work.reverse().map(({tick,p})=>{
+      const result=awards.get(`${tick}/${p.location_id}`);
+      return `<div class="item"><span class="tag">${esc(turn(tick))}</span> <strong>${esc(p.site)}</strong><div class="knowledge-copy">${esc(storyWorkChoice(p))}</div><div>${esc(result)}</div></div>`;
+    });
+    html+=`<div class="section-title">${zh?'短工 · 我的取舍':'My work decisions'}</div><div class="item-list">${rows.join('')}</div>`;
   }
   html+=storyChoices(choices,turn);
   if(changes.length) html+=`<div class="section-title">${zh?'近来的转变':'Recent changes'}</div><div class="item-list">${changes.slice(-4).reverse().join('')}</div>`;
@@ -177,6 +251,7 @@ function beginStoryView(id){
   audit.open=false;
   audit.hidden=!!id&&overviewData?.summary?.flags?.character_lives===true;
   $('eventsRaw').textContent=audit.hidden?'':fmt(eventsData);
+  if(id&&overviewData?.summary?.flags?.work_sites) renderEvents(eventsData);
   return ++storyViewVersion;
 }
 function storyRoleTag(role){
@@ -278,6 +353,7 @@ uiFactType=function(type){
 const _storyBaseFactSentence=uiFactSentence;
 uiFactSentence=function(value,fallbackType){
   const f=uiFactEnvelope(value,fallbackType);const p=f.payload||{};
+  if(f.type==='work.awarded') return storyWorkAward(p);
   const line=storyRationLine(f.type,p);
   if(line) return line;
   const actor=actorLabel(f.actorId||f.subjects?.[0]||'')||'某人';
@@ -296,6 +372,7 @@ uiFactSentence=function(value,fallbackType){
 };
 const _storyBaseEventLabel=eventLabel;
 eventLabel=function(type){
+  if(type==='work.awarded') return lang==='zh'?'短工分配':'Shift allocation';
   if(STORY_RATIONS.has(type)) return STORY_RATIONS.get(type)[lang==='zh'?0:1];
   const labels={'social.interacted':'交往','social.rumor_shared':'交换消息','social.helped':'主动帮助','social.requested':'提出请求','social.request_resolved':'请求结果','social.confronted':'发生争执','social.repaid':'兑现人情','obligation.created':'形成承诺','obligation.fulfilled':'履约','obligation.defaulted':'失约'};
   if(lang==='zh'&&labels[type]) return labels[type];
@@ -303,6 +380,7 @@ eventLabel=function(type){
 };
 const _storyBaseEventSummary=eventSummary;
 eventSummary=function(e){
+  if(e.event_type==='work.awarded') return storyWorkAward(e.payload);
   const line=storyRationLine(e.event_type,e.payload||{});
   if(line) return line;
   const p=e.payload||{};const actor=actorLabel(e.actor_id||e.subject_ids?.[0]||'')||'';const target=actorLabel(p.target_id||p.creditor_id||e.subject_ids?.[1]||'')||'';
@@ -337,20 +415,29 @@ const _storyBaseNarrativeDigest=uiNarrativeDigest;
 uiNarrativeDigest=function(events){
   // Work exclusively from the current narrator perspective. Ordinary technical
   // traffic can otherwise push a whole promise out of the 140-event digest.
-  const decisions=[], rest=[];
+  const decisions=[], shifts=[], rest=[];
   for(const e of events||[]){
     if(STORY_INTERNAL_FACTS.has(e.event_type)||storyPrivateEvent(e)) continue;
-    if(STORY_RATIONS.has(e.event_type)||(e.event_type==='social.confronted'&&e.payload?.reason==='broken_promise')) decisions.push(e);
+    if(e.event_type==='work.awarded') shifts.push(e);
+    else if(STORY_RATIONS.has(e.event_type)||(e.event_type==='social.confronted'&&e.payload?.reason==='broken_promise')) decisions.push(e);
     else rest.push(e);
   }
-  if(!decisions.length) return _storyBaseNarrativeDigest(rest);
+  let work='';
+  if(shifts.length){
+    work=`<div class="section-title">${lang==='zh'?'短工分配':'Shift allocation'}</div>`;
+    work+=shifts.slice(-5).map(e=>`<div class="narrative-event"><span class="tag">${lang==='zh'?'第 '+esc(e.tick)+' 回合':'Turn '+esc(e.tick)}</span> ${esc(storyWorkAward(e.payload))}</div>`).join('');
+  }
+  if(!decisions.length) return work+(rest.length||!work?_storyBaseNarrativeDigest(rest):'');
   const rows=decisions.slice(-9).map(e=>`<div class="narrative-event"><span class="tag">${lang==='zh'?'第 '+esc(e.tick)+' 回合':'Turn '+esc(e.tick)}</span><strong>${esc(eventLabel(e.event_type))}</strong> · ${esc(storyRationLine(e.event_type,e.payload||{}))}</div>`).join('');
-  return `<div class="section-title">${lang==='zh'?'粮食之约':'Ration promises'}</div>${rows}`+(rest.length?_storyBaseNarrativeDigest(rest):'');
+  return work+`<div class="section-title">${lang==='zh'?'粮食之约':'Ration promises'}</div>${rows}`+(rest.length?_storyBaseNarrativeDigest(rest):'');
 };
 const _storyBaseRenderEvents=renderEvents;
 renderEvents=function(events){
   const raw=events||[];
-  _storyBaseRenderEvents(raw.filter(e=>!STORY_INTERNAL_FACTS.has(e.event_type)&&!storyPrivateEvent(e)));
+  // In a resident view the narrator already shows this person's local awards.
+  // Do not keep awards from unrelated sites in the shared operator feed.
+  _storyBaseRenderEvents(raw.filter(e=>!STORY_INTERNAL_FACTS.has(e.event_type)&&!storyPrivateEvent(e)
+    &&(!selectedActor||![e.event_type,e.payload?.fact_type,e.payload?.content?.fact_type].includes('work.awarded'))));
   eventsData=raw;
   $('eventsRaw').textContent=$('eventsRaw').closest('details').hidden?'':fmt(raw);
 };

@@ -79,6 +79,16 @@ def _learn(state: dict, owner: str, event: Event) -> bool:
         add("belonging", 12)
         if not self_action and p["kind"] in {"debt", "default", "hardship"}:
             add("care", 15)
+    elif kind == "work.awarded":
+        if owner in p["workers"] and len(p["workers"]) > 1:
+            add("belonging", 6)
+        elif owner in p["contenders"] and owner not in p["workers"]:
+            add("security", 6)
+            add("standing", 4)
+        elif p["yielded"].get(owner) in p["workers"]:
+            add("care", 5)
+        else:
+            return False
     elif kind == "social.promise_broken" and p["promised_id"] == owner:
         add("security", 18)
         add("standing", 6)
@@ -153,7 +163,7 @@ def derive_aspirations(
     personal = defaultdict(list)
     for event in events:
         if event.event_type.startswith(("confidence.", "social.", "obligation.", "bond.")) or (
-            event.event_type == "entity.moved"
+            event.event_type in {"entity.moved", "work.awarded"}
             or (
                 event.event_type == "entity.component_set" and event.payload["component"] == "inventory"
             )

@@ -9,7 +9,11 @@ from worldos_core.inspector import WorldInspector
 from worldos_core.narrator import NarrativeEvent, NarratorReadAPI
 from worldos_core.runner import WorldRunner
 from worldos_core.world import replay_world
-from worldos_core.world_creator import WorldCatalog, WorldConfig
+from worldos_core.world_creator import (
+    WorldCatalog,
+    WorldConfig,
+    compile_bootstrap_events,
+)
 
 GOALS = {
     "security": "存下自己的口粮",
@@ -18,6 +22,53 @@ GOALS = {
     "discovery": "走遍当地",
     "standing": "靠履约还债立足",
 }
+WORK_REASONS = {
+    "need": "眼下缺粮",
+    "reserve": "想多存点粮",
+    "ambition": "想争取这份收入",
+    "loyalty": "顾念交情",
+    "trust": "信得过对方",
+    "reciprocity": "记着以前的人情",
+    "grievance": "还记着旧怨",
+    "setback": "记得上次落空的经历",
+}
+
+
+def work_choice(actor: str, p: dict, names: dict[str, str]) -> str:
+    other = names.get(p.get("target_id"), "别人")
+    plan = {
+        "compete": "决定争取这班活",
+        "team": f"愿意和{other}搭伙",
+        "yield": f"决定让{other}先去争这班活",
+    }[p["choice"]]
+    reason = WORK_REASONS.get(p["reason"])
+    line = f"「{p['site']}」{actor}{reason + '，' if reason else ''}{plan}。"
+    costs = []
+    if p.get("fatigue_cost"):
+        costs.append(f"疲劳+{p['fatigue_cost']}")
+    if (lost := p.get("forgone")) and lost["quantity"] > 0:
+        resource = lost["resource"]
+        label = {"food": "粮", "wood": "木材", "cloth": "布料", "tools": "工具"}.get(
+            resource, resource
+        )
+        costs.append(f"本行少产{lost['quantity']}份{label}")
+    return line + ("，".join(costs) + "。" if costs else "")
+
+
+def work_award(p: dict, names: dict[str, str]) -> str:
+    workers = p["workers"]
+    losers = [names[key] for key in p["contenders"] if key not in workers]
+    winners = "和".join(names[key] for key in workers)
+    line = f"{p['location_id']}的「{p['site']}」，"
+    for giver, other in sorted(p["yielded"].items()):
+        line += f"{names[giver]}让{names[other]}先去争这班活。"
+    if len(workers) == 2:
+        line += f"{winners}搭伙做完，各得{p['pay'] // 2}份粮。"
+    else:
+        line += f"{winners}接到这班活，挣了{p['pay']}份粮。"
+    if losers:
+        line += f"{'、'.join(losers)}没接到活。"
+    return line + (f"还剩{p['remaining']}班。" if p["remaining"] else "这是最后一班。")
 
 
 def option(item: dict, names: dict[str, str]) -> str:
@@ -36,6 +87,8 @@ def personal(event: NarrativeEvent, names: dict[str, str]) -> str:
     """Called only on events already visible to the selected resident."""
     kind, p = event.event_type, event.payload
     actor = names.get(event.actor_id)
+    if kind == "work.choice" and actor:
+        return work_choice(actor, p, names)
     if kind == "choice.weighed":
         line = f"{actor}也想{option(p['alternative'], names)}，最终选择{option(p['chosen'], names)}。"
         if lesson := p.get("lesson"):
@@ -72,7 +125,8 @@ def personal(event: NarrativeEvent, names: dict[str, str]) -> str:
             )
             if p[key]
         )
-        return f"{actor}对{names[p['other_id']]}的感受变了 · {changes}。"
+        lead = "短工分配后，" if p.get("reason") == "work.awarded" else ""
+        return f"{lead}{actor}对{names[p['other_id']]}的感受变了 · {changes}。"
     if kind.startswith("life."):
         verb = {
             "life.adopted": "想",
@@ -87,6 +141,8 @@ def personal(event: NarrativeEvent, names: dict[str, str]) -> str:
 def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
     """Describe observed actions only. Never infer a motive from the end state."""
     kind, p = event.event_type, event.payload
+    if kind == "work.awarded":
+        return work_award(p, names)
     if kind == "social.confronted":
         return f"{names[event.actor_id]}当面质问了{names[p['target_id']]}。"
     if (
@@ -133,6 +189,34 @@ def describe(event: NarrativeEvent, names: dict[str, str]) -> str:
     return ""
 
 
+def vary_cast(data: dict, trait, ties) -> None:
+    """Keep seeded identities and jobs when varying an unlisted resident."""
+    original = WorldConfig.model_validate(data)
+    names = [
+        event.payload["components"]["identity"]["name"]
+        for event in compile_bootstrap_events(original)
+        if event.event_type == "entity.created" and event.payload["kind"] == "character"
+    ]
+    cast = data.setdefault("cast", [])
+    cast.extend({"name": name} for name in names[len(cast) :])
+    members = dict(zip(names, cast, strict=True))
+    if trait:
+        actor, key, value = trait
+        if actor not in members or not value.isdecimal() or int(value) > 100:
+            raise ValueError("请指定镇上居民的姓名和 0 到 100 的整数")
+        members[actor].setdefault("personality", {})[key] = int(value)
+    for source, target, raw in ties:
+        score = int(raw)
+        if (
+            source not in members
+            or target not in members
+            or source == target
+            or not -100 <= score <= 100
+        ):
+            raise ValueError("交情需要两位不同的居民和 -100 到 100 的整数")
+        members[source].setdefault("relationships", {})[target] = score
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="临时创建一座镇，按人物见闻读故事。")
     parser.add_argument(
@@ -149,6 +233,17 @@ def main() -> None:
     parser.add_argument("--actor", help="视角人物姓名，默认为第一位主角")
     parser.add_argument("--ticks", type=int, default=5)
     parser.add_argument("--trait", nargs=3, metavar=("姓名", "性格", "分值"))
+    parser.add_argument(
+        "--tie",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("姓名", "对方", "分值"),
+        help="改变单向交情，可重复使用",
+    )
+    parser.add_argument(
+        "--no-work-sites", action="store_true", help="这次模拟不提供短工"
+    )
     args = parser.parse_args()
     if args.ticks < 1:
         parser.error("回合数须大于零")
@@ -157,12 +252,13 @@ def main() -> None:
         data["character_lives"] = True
     if args.inner_conflicts is not None:
         data["inner_conflicts"] = args.inner_conflicts
-    if args.trait:
-        name, trait, value = args.trait
-        member = next((m for m in data.get("cast", []) if m["name"] == name), None)
-        if not member or not value.isdecimal():
-            parser.error("请指定人物表中的姓名和 0 到 100 的整数")
-        member.setdefault("personality", {})[trait] = int(value)
+    if args.no_work_sites:
+        data.pop("work_sites", None)
+    if args.trait or args.tie:
+        try:
+            vary_cast(data, args.trait, args.tie)
+        except ValueError as exc:
+            parser.error(str(exc))
     config = WorldConfig.model_validate(data)
     viewpoint = args.actor or next(
         (m.name for m in config.cast if m.role == "protagonist"), None

@@ -7,6 +7,7 @@ from typing import Any
 from .conflict_propensity import conflict_propensity
 from .events import NewEvent
 from .modules import BaseWorldModule, ModuleContext
+from .work import allocate_work
 
 
 class SurvivalEconomyModule(BaseWorldModule):
@@ -27,6 +28,9 @@ class SurvivalEconomyModule(BaseWorldModule):
         audit: list[NewEvent] = []
         health_events: list[NewEvent] = []
         resource_modifiers = self._active_resource_shocks(context)
+        sites = context.world.flags.get("work_sites") is True and context.world.flags.get("character_lives") is True
+        eligible: set[str] = set()
+        production: dict[str, dict[str, Any]] = {}
 
         self._consume_information_stimuli(context, staged, audit)
 
@@ -59,6 +63,8 @@ class SurvivalEconomyModule(BaseWorldModule):
             hunger_limit = self._clamp(work_policy.get("max_hunger", self.default_hunger_work_limit) if isinstance(work_policy, dict) else self.default_hunger_work_limit, 1, 100)
             fatigue_limit = self._clamp(work_policy.get("max_fatigue", self.default_fatigue_work_limit) if isinstance(work_policy, dict) else self.default_fatigue_work_limit, 1, 100)
             can_work = hunger < hunger_limit and fatigue < fatigue_limit
+            if can_work:
+                eligible.add(actor_id)
             job = components.get("job")
             if can_work and isinstance(job, dict) and job.get("resource") and int(job.get("rate", 0)) > 0:
                 resource = str(job["resource"])
@@ -69,11 +75,28 @@ class SurvivalEconomyModule(BaseWorldModule):
                 accumulated = round(float(carry.get(resource, 0.0)) + exact_quantity, 9)
                 quantity = max(0, int(accumulated))
                 carry[resource] = round(accumulated - quantity, 9)
-                components["production_carry"] = carry
-                inventory = dict(components.get("inventory", {}))
-                inventory[resource] = int(inventory.get(resource, 0)) + quantity
-                components["inventory"] = inventory
-                audit.append(self._audit(context.tick, "resource.produced", actor_id, {"resource": resource, "quantity": quantity, "base_quantity": base_quantity, "stimulus_modifier": modifier, "exact_quantity": exact_quantity, "production_carry": carry[resource]}))
+                production[actor_id] = {
+                    "resource": resource, "quantity": quantity, "base_quantity": base_quantity,
+                    "stimulus_modifier": modifier, "exact_quantity": exact_quantity, "production_carry": carry[resource],
+                }
+                if not sites:
+                    # Preserve the historical event order when the feature is off.
+                    audit.append(self._audit(context.tick, "resource.produced", actor_id, production[actor_id]))
+
+        busy = set()
+        if sites:
+            busy, settlement = allocate_work(context, staged, eligible, production)
+            audit.extend(settlement)
+        for actor_id, output in production.items():
+            if actor_id in busy:
+                continue
+            components = staged[actor_id]
+            resource = output["resource"]
+            components.setdefault("production_carry", {})[resource] = output["production_carry"]
+            inventory = components.setdefault("inventory", {})
+            inventory[resource] = int(inventory.get(resource, 0)) + output["quantity"]
+            if sites:
+                audit.append(self._audit(context.tick, "resource.produced", actor_id, output))
 
         self._update_food_security(context, staged, audit)
         self._scarcity_market(context, staged, audit)

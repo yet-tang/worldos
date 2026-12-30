@@ -37,6 +37,17 @@ class JobConfig(BaseModel):
     rate: int = Field(strict=True, gt=0)
 
 
+class WorkSite(BaseModel):
+    """Finite shifts at one location, with a wage two workers can split evenly."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: Name
+    location: Name | None = None
+    shifts: int = Field(strict=True, ge=1, le=1000)
+    pay: int = Field(strict=True, ge=2, le=20, multiple_of=2)
+
+
 class PersonalSecret(BaseModel):
     """Fictional background known to its owner, never an instruction or future beat."""
 
@@ -93,6 +104,7 @@ class WorldConfig(BaseModel):
     social_dilemmas: StrictBool = False
     character_lives: StrictBool = False
     inner_conflicts: StrictBool = False
+    work_sites: list[WorkSite] = Field(default_factory=list, max_length=20)
     cast: list[CastMember] = Field(default_factory=list, max_length=200)
 
     @field_validator("name", "seed")
@@ -107,6 +119,25 @@ class WorldConfig(BaseModel):
     @classmethod
     def unique_conflicts(cls, value: list[ConflictType]) -> list[ConflictType]:
         return list(dict.fromkeys(value))
+
+    @model_validator(mode="after")
+    def normalize_work_sites(self) -> Self:
+        if not self.work_sites:
+            return self
+        if not self.character_lives:
+            raise ValueError("work_sites requires character_lives")
+        places = self.location_names()
+        sites: dict[str, WorkSite] = {}
+        for site in self.work_sites:
+            location = site.location or places[0]
+            if location not in places:
+                raise ValueError(f"unknown work site location: {location}")
+            if location in sites:
+                raise ValueError("only one work site per location")
+            sites[location] = site.model_copy(update={"location": location})
+        # A different listing order or spelling out the default place changes no terms.
+        self.work_sites = [sites[place] for place in places if place in sites]
+        return self
 
     @model_validator(mode="after")
     def validate_cast(self) -> Self:
@@ -147,6 +178,8 @@ class WorldConfig(BaseModel):
             data.pop("character_lives")
         if not self.inner_conflicts:
             data.pop("inner_conflicts")
+        if not self.work_sites:
+            data.pop("work_sites")
         return data
 
 
@@ -289,10 +322,18 @@ def compile_bootstrap_events(config: WorldConfig, *, world_id: str | None = None
         **({"social_dilemmas": True} if config.social_dilemmas else {}),
         **({"character_lives": True} if config.character_lives else {}),
         **({"inner_conflicts": True} if config.inner_conflicts else {}),
+        **({"work_sites": True} if config.work_sites else {}),
     }})]
 
+    sites = {site.location: site for site in config.work_sites}
     for location_id in location_names:
-        events.append(NewEvent(tick=0, phase="bootstrap", event_type="entity.created", subject_ids=(location_id,), payload={"kind": "location", "components": {"name": location_id, "identity": {"name": location_id}}}))
+        components = {"name": location_id, "identity": {"name": location_id}}
+        if location_id in sites:
+            components["work_site"] = sites[location_id].model_dump(exclude={"location"})
+        events.append(NewEvent(
+            tick=0, phase="bootstrap", event_type="entity.created", subject_ids=(location_id,),
+            payload={"kind": "location", "components": components},
+        ))
 
     base_inventory = 1 + round(config.resource_abundance / 20)
     base_wallet = 5 + round(config.resource_abundance / 5)

@@ -1,0 +1,17 @@
+{
+  "name": "下河埠",
+  "seed": "river-16",
+  "population": 7,
+  "location_count": 1,
+  "resource_abundance": 10,
+  "social_stability": 50,
+  "character_lives": true,
+  "inner_conflicts": true,
+  "work_sites": [
+    {
+      "name": "抢收稻谷",
+      "shifts": 5,
+      "pay": 2
+    }
+  ]
+}
