@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .events import NewEvent
+from .inner_conflict import weigh
 from .memory import MemoryProjection
 from .planning import Goal, PlannerProjection, resident_location, witnessed_destination
 from .social import SocialProjection, tie_score
@@ -145,6 +146,11 @@ class MotivationEngine:
                 )
 
             selected = candidates[0]
+            decision = {}
+            if lives and world.flags.get("inner_conflicts") is True:
+                selected, decision = weigh(
+                    candidates, by_place.get(resident_location(actor) or "", {}), memory, tick,
+                )
             if self._recently_pursued(planning, owner_id, selected.motivation, tick):
                 continue
             goal = self._goal_for(selected, tick)
@@ -157,6 +163,7 @@ class MotivationEngine:
                         actor_id=owner_id,
                         subject_ids=(owner_id,),
                         correlation_id=goal.goal_id,
+                        metadata={"tradeoff": decision} if decision else {},
                         payload={
                             "motivation": selected.motivation,
                             "goal_type": selected.goal_type,

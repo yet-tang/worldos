@@ -86,6 +86,8 @@ class PerceptionEngine:
         return store.append_batch(timeline_id, candidates, expected_sequence=expected_sequence)
 
     def _can_perceive(self, observer_id: str, source: Event, state: WorldProjection) -> bool:
+        if source.event_type in {"choice.weighed", "choice.reflected"}:
+            return observer_id == source.actor_id
         if state.flags.get("character_lives") is True and source.event_type == "entity.component_set":
             # A person helping a neighbor does not gain the neighbor's private ledger.
             return observer_id in source.subject_ids
@@ -114,5 +116,7 @@ class PerceptionEngine:
             parts.append(source.payload["secret_id"])
         elif source.event_type == "bond.changed":
             parts.append(source.payload["other_id"])
+        elif source.event_type in {"choice.weighed", "choice.reflected"}:
+            parts.extend((source.payload["choice_id"], source.payload.get("reason")))
         key = json.dumps(parts, separators=(",", ":"))
         return f"blf_{hashlib.sha256(key.encode()).hexdigest()[:24]}"

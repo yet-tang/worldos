@@ -1,0 +1,31 @@
+{
+  "name": "旧埠",
+  "seed": "worldos",
+  "population": 3,
+  "location_count": 1,
+  "character_lives": true,
+  "inner_conflicts": true,
+  "cast": [
+    {
+      "name": "程雁", "role": "protagonist", "food": 0, "hunger": 62,
+      "job": null, "wallet": 0, "life_goal": "security",
+      "personality": {"generosity": 0, "sociability": 56, "risk_tolerance": 0, "assertiveness": 100},
+      "drives": {"belonging": 60, "curiosity": 1, "security": 72, "status": 66, "wealth": 100},
+      "relationships": {"石满": -40, "闻秋": 0}
+    },
+    {
+      "name": "石满", "role": "supporting", "food": 8, "hunger": 1,
+      "job": null, "wallet": 0, "life_goal": "standing",
+      "personality": {"generosity": 49, "sociability": 0, "risk_tolerance": 0, "assertiveness": 0},
+      "drives": {"belonging": 1, "curiosity": 1, "security": 1, "status": 99, "wealth": 20},
+      "relationships": {"程雁": 100}
+    },
+    {
+      "name": "闻秋", "role": "background", "food": 2, "hunger": 1,
+      "job": null, "wallet": 0, "life_goal": "standing",
+      "personality": {"generosity": 0, "sociability": 0, "risk_tolerance": 0, "assertiveness": 0},
+      "drives": {"belonging": 1, "curiosity": 1, "security": 1, "status": 99, "wealth": 20},
+      "relationships": {"程雁": 0}
+    }
+  ]
+}

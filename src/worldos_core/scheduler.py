@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from .confidences import derive_confidences
 from .events import Event, NewEvent
+from .inner_conflict import completed_choices, derive_reflections
 from .life_goals import derive_aspirations
 from .knowledge import KnowledgeProjection, replay_knowledge
 from .memory import MemoryEngine, MemoryProjection, replay_memory
@@ -293,6 +294,17 @@ class DeterministicTickEngine:
                 derive_confidences(cache.world, cache.social, cache.memory, committed, tick=tick),
                 committed, phase_counts,
             )
+            if cache.world.flags.get("inner_conflicts") is True:
+                self._append(
+                    cache, timeline_id, completed_choices(committed), committed, phase_counts,
+                )
+                self._append(
+                    cache, timeline_id,
+                    derive_reflections(
+                        cache.world, cache.social, cache.memory, cache.knowledge, committed, tick=tick,
+                    ),
+                    committed, phase_counts,
+                )
             self._append(
                 cache, timeline_id,
                 derive_bond_events(cache.world, cache.social, committed, tick=tick),

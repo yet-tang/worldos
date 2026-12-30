@@ -1,0 +1,10 @@
+{
+  "name": "汀",
+  "seed": "water-3",
+  "population": 6,
+  "location_count": 2,
+  "resource_abundance": 10,
+  "social_stability": 50,
+  "character_lives": true,
+  "inner_conflicts": true
+}
