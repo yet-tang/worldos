@@ -325,3 +325,114 @@ def test_cli_reports_github_failure_without_emitting_server_payload(monkeypatch,
     captured = capsys.readouterr()
     assert "GraphQL 查询失败" in captured.err
     assert "server detail" not in captured.err
+
+
+RECORD = """<!-- worldos-review-record:v1
+reviewer: architect
+reviewed_sha: 85a1920c38f8fe4fbc1bb213597dc7fe66eebe82
+verdict: {verdict}
+{finding}-->
+"""
+
+
+def record(*, verdict="PASS", findings=(), reviewer="architect",
+           sha="85a1920c38f8fe4fbc1bb213597dc7fe66eebe82", raw=None, date="2027-01-04T10:00:00Z"):
+    body = raw if raw is not None else RECORD.format(
+        verdict=verdict,
+        finding="".join(f"finding: {line}\n" for line in findings),
+    ).replace("reviewer: architect", f"reviewer: {reviewer}", 1)
+    return comment(body, date=date)
+
+
+def passed_card(*, comments):
+    approval = comment(APPROVAL, date="2027-01-04T09:00:00Z")
+    return issue(1, "passed", title="[WOS-PM-DESIGN] plan", state="CLOSED",
+                 reason="COMPLETED", comments=[approval, *comments])
+
+
+def test_review_record_parses_findings_and_verdict():
+    parsed = checker.parse_review_record(record(
+        verdict="CHANGES_REQUESTED",
+        findings=["P1 | src/a.py:12 | 指纹含预览上限 | accepted",
+                  "P3 | - | 命名不一致 | rejected"],
+    )["body"], "2027-01-04T10:00:00Z")
+    assert parsed.reviewer == "architect"
+    assert parsed.verdict == "CHANGES_REQUESTED"
+    assert parsed.accepted_findings == 1
+    assert parsed.rejected_findings == 1
+    assert parsed.findings[0].location == "src/a.py:12"
+
+
+def test_review_record_allows_pass_with_no_findings():
+    parsed = checker.parse_review_record(record()["body"], "2027-01-04T10:00:00Z")
+    assert parsed.verdict == "PASS" and parsed.findings == ()
+
+
+@pytest.mark.parametrize("raw, message", [
+    (RECORD.format(verdict="PASS", finding="finding: P1 | src/a.py:1 | x | accepted\n"), "accepted 发现"),
+    (RECORD.format(verdict="LGTM", finding=""), "verdict"),
+    (RECORD.format(verdict="PASS", finding="finding: P9 | src/a.py:1 | x | accepted\n"), "严重度"),
+    (RECORD.format(verdict="PASS", finding="finding: P1 | src/a.py | x | accepted\n"), "位置"),
+    (RECORD.format(verdict="PASS", finding="finding: P1 | src/a.py:1 | x\n"), "四段"),
+    (RECORD.format(verdict="PASS", finding="finding: P1 | src/a.py:1 | x | maybe\n"), "裁定"),
+    (RECORD.format(verdict="PASS", finding="finding: P1 | src/a.py:1 |  | accepted\n"), "说明"),
+    ("<!-- worldos-review-record:v1\nreviewed_sha: 85a1920c\nverdict: PASS\n-->", "reviewer"),
+    ("<!-- worldos-review-record:v1\nreviewer: a\nreviewed_sha: zzz\nverdict: PASS\n-->", "提交号"),
+    ("<!-- worldos-review-record:v1\nreviewer: a\nreviewed_sha: 85a1920c\nverdict: PASS\nextra: 1\n-->", "未知字段"),
+    ("<!-- worldos-review-record:v1\nreviewer: a\nreviewer: b\nreviewed_sha: 85a1920c\nverdict: PASS\n-->", "重复"),
+])
+def test_malformed_review_records_are_rejected(raw, message):
+    with pytest.raises(checker.CheckError, match=message):
+        checker.parse_review_record(raw, "2027-01-04T10:00:00Z")
+
+
+def test_comment_without_block_yields_no_record():
+    assert checker.parse_review_record("STATUS: REVIEW\n\n随便写的结论", "2027-01-04T10:00:00Z") is None
+
+
+def test_minimized_review_record_is_ignored():
+    hidden = record()
+    hidden["isMinimized"] = True
+    assert check(*[passed_card(comments=[hidden])]) == (1, ["#1 验收在审查记录契约生效后，但缺少结构化审查记录"])
+
+
+def test_acceptance_after_contract_requires_a_record():
+    assert check(*[passed_card(comments=[])]) == (
+        1, ["#1 验收在审查记录契约生效后，但缺少结构化审查记录"]
+    )
+
+
+def test_acceptance_with_clean_record_passes():
+    assert check(*[passed_card(comments=[record()])]) == (1, [])
+
+
+def test_acceptance_before_contract_is_grandfathered():
+    early = comment(APPROVAL, date="2026-12-30T10:30:00Z")
+    card = issue(1, "passed", title="[WOS-PM-DESIGN] plan", state="CLOSED",
+                 reason="COMPLETED", comments=[early])
+    assert check(*[card]) == (1, [])
+
+
+def test_acceptance_cannot_rest_on_unresolved_review():
+    assert check(*[passed_card(comments=[record(
+        verdict="CHANGES_REQUESTED",
+        findings=["P1 | src/a.py:1 | x | accepted"],
+    )])]) == (1, ["#1 已验收，但最新审查记录仍为 CHANGES_REQUESTED"])
+
+
+def test_malformed_record_is_reported_even_when_otherwise_passing():
+    broken = comment("<!-- worldos-review-record:v1\nverdict: PASS\n-->", date="2027-01-04T10:00:00Z")
+    count, errors = check(*[passed_card(comments=[broken])])
+    assert count == 1
+    assert any("审查记录无效" in error for error in errors)
+
+
+def test_review_report_counts_findings_and_error_rate():
+    a = issue(1, "passed", title="[WOS-PM-DESIGN] a", state="CLOSED", reason="COMPLETED",
+              comments=[comment(APPROVAL), record(
+                  verdict="CHANGES_REQUESTED",
+                  findings=["P1 | src/a.py:1 | x | accepted", "P2 | src/b.py:2 | y | rejected"])])
+    b = issue(2, "review", title="[WOS-PM] pending")
+    summary = checker.review_report(checker.read_issues([page(a, b)]))
+    assert "| architect | 1 | 1 | 1 | 0 | 1 | 1 | 50% |" in summary
+    assert "审查进行中、尚无记录：#2" in summary

@@ -230,6 +230,18 @@ Do not repeat expensive steps already proven unaffected unless the new version c
 
 Reports must contain auditable evidence rather than bare PASS statements. Prefer commits, image/digest identities, exact test commands/results, ticks, event counts, hash/fingerprint prefixes, event types, timeline IDs, actors, metrics, determinism checks, idempotency checks, cleanup, and zero-pollution/security evidence as appropriate to the role.
 
+Review conclusions are structured records, not prose. Every review leaves one
+`<!-- worldos-review-record:v1 ... -->` block in a comment on the **task card**, naming the reviewer,
+the reviewed commit, the verdict, and one `finding:` line per defect with its severity, location,
+and adjudication. A review that found nothing records `verdict: PASS` with no accepted finding,
+because the empty result is what makes a false-positive rate computable. A card cannot close as
+`PASSED` on an acceptance dated after 2027-01-03 without a valid record, and cannot close at all
+while its latest record is `CHANGES_REQUESTED`. The shape and the rules are in
+[the project manual](docs/operations/project-management.md); `scripts/check_project.py` enforces
+them, and `--report` prints the review ledger. Record it on the card, not on the pull request: the
+checker reads `repository.issues`, which does not return pull requests, so a record written only on
+a pull request is invisible to it.
+
 ## Cleanup
 
 Local agents clean temporary local artifacts/worktrees when safe and never commit caches, virtual environments, local DBs, or test artifacts.
