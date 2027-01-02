@@ -63,6 +63,36 @@ STATUS: PASSED
 
 关闭后回读状态、关闭原因、标签和证据。上游重开、换版或证据失效时，撤回受到影响的验收，重开下游并标记阻塞。连续两次同因失败先诊断，累计三次升级。写入超时先核对远端结果，避免重复写入。
 
+### 审查记录
+
+审查结论写成结构化记录，不只写在评论散文里。记录放在**任务卡的评论**中，形式为一段隐藏的
+HTML 注释，渲染后不可见，解析时按字段读取而不是猜测。
+
+放在卡上而不是 PR 上，是因为核查工具读取的是 GraphQL 的 `repository.issues`，它不返回 Pull
+Request；而 `PullRequest` 类型本身没有 `subIssues`、`blockedBy`、`blocking` 字段，无法并入同一张
+关系图。写在 PR 评论里的记录核查读不到，等于没写。PR 仍可保留给人读的审查叙述。
+
+```text
+<!-- worldos-review-record:v1
+reviewer: architect
+reviewed_sha: 85a1920c38f8fe4fbc1bb213597dc7fe66eebe82
+verdict: PASS
+finding: P1 | src/worldos_core/experimental_state.py:65 | 共享存粮未纳入等价性校验 | accepted
+-->
+```
+
+- 每次审查都必须留下一条记录。即使没有发现问题，也要写 `verdict: PASS` 且不含 accepted 发现。
+  空结论本身是数据，否则算不出误报率。
+- `verdict: PASS` 不允许包含 `accepted` 发现，两者矛盾属于记录错误。
+- 每条 `finding` 固定四段：`严重度 | 位置 | 说明 | 裁定`。严重度取 P1/P2/P3，
+  位置取 `路径:行` 或 `-`，裁定取 accepted/rejected/duplicate/invalid。
+- 字段未知、重复、缺失或格式不符时视为记录无效，核查会报错，不会静默跳过。
+- `STATUS: PASSED` 的验收时间在 2027-01-03T00:00:00Z 之后，且没有任何有效审查记录时，核查报错。
+  此前已关闭的卡不追溯。
+- 最新一条审查记录仍为 `CHANGES_REQUESTED` 的任务卡不得验收。
+- `python3 scripts/check_project.py --report` 汇总每位审查者的审查次数、各级发现数、
+  采纳与驳回数及误报率。误报率 = 驳回 / (采纳 + 驳回)。
+
 ## 生产边界
 
 治理、实现、合并和生产验收分别记录。生产由单独的 VPS 合同指定提交、镜像摘要、临时世界、清理及零污染核对。保护 `First Living World` 和 `临安新镇`。禁止直接改数据库、绕过 Control / MCP、暴露令牌或改写历史。重大变更按 [AGENTS.md](../../AGENTS.md) 的人工授权规则执行。

@@ -59,9 +59,49 @@ EVIDENCE = re.compile(r"^(?:验收证据|验收依据|evidence)(?=\s|[:：。]|$
 SCOPE_LINE = re.compile(r"^(?:范围|scope)(?=\s|[:：。]|$)", re.I)
 PLACEHOLDERS = {"", "-", "待定", "待补", "待补充", "待填写", "无", "通过", "pass", "passed", "n/a", "tbd"}
 
+# 审查记录契约。审查结论是结构化数据，不再只写在散文里。
+REVIEW_BLOCK = re.compile(r"<!--\s*worldos-review-record:v1\s*\r?\n(.*?)-->", re.S)
+SEVERITIES = {"P1", "P2", "P3"}
+REVIEW_VERDICTS = {"PASS", "CHANGES_REQUESTED"}
+FINDING_VERDICTS = {"accepted", "rejected", "duplicate", "invalid"}
+SHA = re.compile(r"\A[0-9a-f]{7,40}\Z")
+LOCATION = re.compile(r"\A(?:[^\s:]+:\d+|-)\Z")
+REVIEW_FIELDS = {"reviewer", "reviewed_sha", "verdict"}
+# 契约生效时刻。此前的验收不追溯，避免把历史卡判为缺失。
+REVIEW_RECORD_SINCE = "2027-01-03T00:00:00Z"
+
 
 class CheckError(ValueError):
     """The available GitHub data is insufficient for a reliable check."""
+
+
+@dataclass(frozen=True)
+class ReviewFinding:
+    severity: str
+    location: str
+    summary: str
+    verdict: str
+
+    @property
+    def accepted(self):
+        return self.verdict == "accepted"
+
+
+@dataclass(frozen=True)
+class ReviewRecord:
+    reviewer: str
+    reviewed_sha: str
+    verdict: str
+    findings: tuple[ReviewFinding, ...]
+    created_at: str
+
+    @property
+    def accepted_findings(self):
+        return sum(1 for finding in self.findings if finding.accepted)
+
+    @property
+    def rejected_findings(self):
+        return sum(1 for finding in self.findings if finding.verdict == "rejected")
 
 
 @dataclass
@@ -187,6 +227,87 @@ def pass_evidence_at(issue):
     return comment["createdAt"] if acceptor and evidence else None
 
 
+def review_fields(block):
+    """Parse the hidden record block. Every line is `key: value`; unknown keys are errors."""
+    scalar = {}
+    raw_findings = []
+    for line in block.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        key, separator, value = line.partition(":")
+        if not separator:
+            raise CheckError(f"审查记录行缺少冒号：{line}")
+        key = key.strip().casefold()
+        value = value.strip()
+        if key == "finding":
+            raw_findings.append(value)
+        elif key in REVIEW_FIELDS:
+            if key in scalar:
+                raise CheckError(f"审查记录字段重复：{key}")
+            scalar[key] = value
+        else:
+            raise CheckError(f"审查记录含未知字段：{key}")
+    return scalar, raw_findings
+
+
+def parse_review_record(body, created_at):
+    match = REVIEW_BLOCK.search(body)
+    if not match:
+        return None
+    scalar, raw_findings = review_fields(match.group(1))
+    reviewer = scalar.get("reviewer", "")
+    if not reviewer:
+        raise CheckError("审查记录缺少 reviewer")
+    sha = scalar.get("reviewed_sha", "")
+    if not SHA.match(sha):
+        raise CheckError("审查记录 reviewed_sha 不是合法提交号")
+    verdict = scalar.get("verdict", "").upper()
+    if verdict not in REVIEW_VERDICTS:
+        raise CheckError("审查记录 verdict 必须是 PASS 或 CHANGES_REQUESTED")
+    findings = []
+    for raw in raw_findings:
+        parts = [part.strip() for part in raw.split("|")]
+        if len(parts) != 4:
+            raise CheckError("审查发现必须四段：严重度 | 位置 | 说明 | 裁定")
+        severity, location, summary, finding_verdict = parts
+        severity = severity.upper()
+        if severity not in SEVERITIES:
+            raise CheckError(f"审查发现严重度非法：{severity}")
+        if not LOCATION.match(location):
+            raise CheckError(f"审查发现位置必须是 路径:行 或 -：{location}")
+        if not summary:
+            raise CheckError("审查发现缺少说明")
+        if finding_verdict.casefold() not in FINDING_VERDICTS:
+            raise CheckError(f"审查发现裁定非法：{finding_verdict}")
+        findings.append(ReviewFinding(severity, location, summary, finding_verdict.casefold()))
+    record = ReviewRecord(reviewer, sha, verdict, tuple(findings), created_at)
+    if record.verdict == "PASS" and record.accepted_findings:
+        raise CheckError("verdict 为 PASS 却含 accepted 发现")
+    return record
+
+
+def review_records(issue):
+    """Return (records, problems). A malformed block is reported, never silently skipped."""
+    records = []
+    problems = []
+    for comment in issue.comments:
+        if comment["isMinimized"] or not comment["author"]:
+            continue
+        try:
+            record = parse_review_record(comment["body"], comment["createdAt"])
+        except CheckError as error:
+            problems.append(f"#{issue.number} 审查记录无效：{error}")
+            continue
+        if record is not None:
+            records.append(record)
+    return records, problems
+
+
+def latest_review_record(records):
+    return max(records, key=lambda record: record.created_at, default=None)
+
+
 def check_project(issues):
     errors = []
     repo = REPOSITORY.casefold()
@@ -233,6 +354,8 @@ def check_project(issues):
 
         if number not in scoped:
             continue
+        records, record_problems = review_records(issue)
+        errors.extend(record_problems)
         # Both edges constrain completion, but only explicit prerequisites constrain starting.
         requirements = issue.prerequisites | issue.children
         graph.add(number, *(other for owner, other in sorted(requirements)
@@ -256,6 +379,15 @@ def check_project(issues):
             if status == "passed" and issue.reason == "COMPLETED":
                 if approved_at := pass_evidence_at(issue):
                     declared_passed[number] = approved_at
+                    latest = latest_review_record(records)
+                    if approved_at >= REVIEW_RECORD_SINCE and latest is None:
+                        errors.append(
+                            f"#{number} 验收在审查记录契约生效后，但缺少结构化审查记录"
+                        )
+                    elif latest is not None and latest.verdict == "CHANGES_REQUESTED":
+                        errors.append(
+                            f"#{number} 已验收，但最新审查记录仍为 CHANGES_REQUESTED"
+                        )
                 else:
                     errors.append(f"#{number} 最新 STATUS: PASSED 验收记录缺失或无效，需验收人和证据")
                 continue
@@ -307,15 +439,68 @@ def check_project(issues):
     return len(scoped), errors
 
 
+def review_report(issues):
+    """Summarize recorded reviews so yield and error rate are computable, not guessable."""
+    lines = []
+    problems = []
+    totals = {}
+    cards = 0
+    awaiting = []
+    for number, issue in sorted(issues.items()):
+        records, record_problems = review_records(issue)
+        problems.extend(record_problems)
+        if not records:
+            if issue.state == "OPEN" and issue.statuses in {("review",), ("changes_requested",)}:
+                awaiting.append(f"#{number}")
+            continue
+        cards += 1
+        for record in records:
+            bucket = totals.setdefault(
+                record.reviewer,
+                {"reviews": 0, "P1": 0, "P2": 0, "P3": 0, "accepted": 0, "rejected": 0},
+            )
+            bucket["reviews"] += 1
+            for finding in record.findings:
+                bucket[finding.severity] += 1
+                if finding.accepted:
+                    bucket["accepted"] += 1
+                elif finding.verdict == "rejected":
+                    bucket["rejected"] += 1
+    lines.append(f"审查记录汇总：{cards} 张卡带记录，{sum(b['reviews'] for b in totals.values())} 次审查")
+    if totals:
+        lines.append("")
+        lines.append("| 审查者 | 审查次数 | P1 | P2 | P3 | 采纳 | 驳回 | 误报率 |")
+        lines.append("|---|---|---|---|---|---|---|---|")
+        for reviewer, bucket in sorted(totals.items()):
+            judged = bucket["accepted"] + bucket["rejected"]
+            rate = f"{bucket['rejected'] / judged:.0%}" if judged else "-"
+            lines.append(
+                f"| {reviewer} | {bucket['reviews']} | {bucket['P1']} | {bucket['P2']} "
+                f"| {bucket['P3']} | {bucket['accepted']} | {bucket['rejected']} | {rate} |"
+            )
+    lines.append("")
+    lines.append("误报率 = 驳回 / (采纳 + 驳回)。未经裁定的发现不计入分母。")
+    if awaiting:
+        lines.append(f"审查进行中、尚无记录：{', '.join(awaiting)}")
+    for problem in problems:
+        lines.append(problem)
+    return "\n".join(lines)
+
+
 def main():
     owner, name = REPOSITORY.split("/")
+    report = "--report" in sys.argv[1:]
     try:
         result = subprocess.run(
             ["gh", "api", "graphql", "--paginate", "--slurp",
              "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"],
             check=True, capture_output=True, text=True, timeout=60,
         )
-        count, errors = check_project(read_issues(json.loads(result.stdout)))
+        issues = read_issues(json.loads(result.stdout))
+        if report:
+            print(review_report(issues))
+            return 0
+        count, errors = check_project(issues)
     except FileNotFoundError:
         print("核查失败：找不到 GitHub CLI（gh）", file=sys.stderr)
         return 1
